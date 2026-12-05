@@ -422,9 +422,9 @@ function employeeDetailPdfHtml(employees, data) {
   const details = employees.map(employee => {
     const { salary, start, end, latest } = employeeDetailExportData(employee, data);
     const stats = [
-      ['Total Days', salary.totalDays], ['Leave Days / Holidays', salary.leaveDays], ['Restaurant Holiday Days', salary.holidayDays || '0.0'], ['Days Worked', salary.workedDays],
+      ['Total Days', salary.totalDays], ['Leave Days', salary.leaveDays], ['Days Worked', salary.workedDays],
       ['Earned (after petta, includes bonus)', money(salary.earnedSalary)], ['Bonus included', money(salary.totalBonus || 0)],
-      ['Total Paid', money(salary.totalPaid)], ['Salary Pending / Advance', balance(salary.balance)]
+      ['Total Paid (petta + salary payments)', money(salary.totalPaid + (salary.totalPetta || 0))], ['Petta', money(salary.totalPetta || 0)], ['Salary payments', money(salary.totalPaid)], ['Salary Pending / Advance', balance(salary.balance)]
     ].map(([label, value]) => `<tr><th>${label}</th><td>${value}</td></tr>`).join('');
     const periods = salary.periods.map(period => {
       return `<tr><td>${date(period.start)} – ${date(period.end)}</td><td>${money(period.perDay ?? employee.perDaySalary)}</td><td>${money(period.petta)}</td><td>${period.workedDays}</td><td>${money(period.earned)}</td><td>${money(period.paid)}</td><td>${money(period.opening)}</td><td>${money(period.closing)}</td></tr>`;

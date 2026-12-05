@@ -167,7 +167,7 @@ function calcSalary(fiscalStart = null, fiscalEnd = null) {
 
 function isOnLeave() {
   const now = new Date();
-  return empLeaves.some(l => new Date(l.startDateTime) <= now && now <= new Date(l.endDateTime));
+  return empLeaves.some(l => !l.isRestaurantHoliday && new Date(l.startDateTime) <= now && now <= new Date(l.endDateTime));
 }
 
 function employeeSettlements() {
@@ -323,7 +323,7 @@ function render() {
           <div class="col-6 col-md-3">
             <div class="salary-stat-box text-warning">
               <div class="salary-stat-val">${sal.leaveDays}</div>
-              <div class="salary-stat-lbl">Leave / Holiday Days${Number(sal.holidayDays) > 0 ? ` (${sal.holidayDays} restaurant holidays)` : ''}</div>
+              <div class="salary-stat-lbl">Leave Days</div>
             </div>
           </div>
           <div class="col-6 col-md-3">
@@ -340,8 +340,9 @@ function render() {
           </div>
           <div class="col-6 col-md-3">
             <div class="salary-stat-box text-info">
-              <div class="salary-stat-val">${formatCurrency(sal.totalPaid)}</div>
+              <div class="salary-stat-val">${formatCurrency(sal.totalPaid + (sal.totalPetta || 0))}</div>
               <div class="salary-stat-lbl">Total Paid</div>
+              ${empData.temporaryEmployee ? '' : `<div class="small text-muted mt-1">Petta ${formatCurrency(sal.totalPetta || 0)}<br>Salary payments ${formatCurrency(sal.totalPaid)}</div>`}
             </div>
           </div>
           <div class="col-6 col-md-3">
@@ -479,6 +480,7 @@ function render() {
 }
 
 function renderLeaveRows(leaves = empLeaves) {
+  leaves = leaves.filter(leave => !leave.isRestaurantHoliday);
   if (!leaves.length) return `<tr><td colspan="5" class="text-center text-muted py-3">No leave records</td></tr>`;
   const now = new Date();
   return leaves.map(l => {

@@ -3,6 +3,7 @@ const router = express.Router();
 const { SHEETS, getAllRows } = require('../services/googleSheets');
 const { requireSuperUser } = require('../middleware/authMiddleware');
 const { holidayLeaveRecords } = require('../services/restaurantHolidays');
+const { isPayLater } = require('../config/salesPaymentTypes');
 
 const C = {
   ID: 0, DATE: 1, CATEGORY: 2, DESCRIPTION: 3, AMOUNT: 4, EMP_ID: 5, EMP_NAME: 6,
@@ -17,6 +18,8 @@ const LEAVE_C = { ID: 0, EMP_ID: 1, EMP_NAME: 2, START: 3, END: 4, REMARKS: 5, C
 const PETTA_C = { ID: 0, EMP_ID: 1, EMP_NAME: 2, EFFECTIVE_DATE: 3, AMOUNT: 4, REMARKS: 5, CREATED_BY: 6, CREATED_AT: 7 };
 const SALARY_HISTORY_C = { ID: 0, EMP_ID: 1, EMP_NAME: 2, EFFECTIVE_DATE: 3, AMOUNT: 4, REMARKS: 5, CREATED_BY: 6, CREATED_AT: 7 };
 const TYPE_C = { ID: 0, NAME: 1, ORDER: 2, STATUS: 3, ACCESS_MODE: 4, ALLOWED_USERS: 5, WORKFLOW: 7, CASH_ENABLED: 8 };
+const EVENT_C = { EVENT_DATE: 3, ORDER_AMOUNT: 5, STATUS: 7 };
+const EVENT_PAY_C = { DATE: 2, AMOUNT: 3, MODE: 4 };
 
 const MAX_RANGE_DAYS = 400;
 const OUTLIER_MULTIPLIER = 3;
@@ -182,10 +185,10 @@ function salaryAccrualByDate({ dates, employeeRows, leaveRows, pettaRows, salary
   return { gross, petta, received, pending };
 }
 
-function buildProfitAndLoss({ from, to, expenseRows, entryRows, salesRows, paymentRows, typeRows, employeeRows, leaveRows, pettaRows, salaryHistoryRows }) {
+function buildProfitAndLoss({ from, to, expenseRows, entryRows, salesRows, paymentRows, typeRows, employeeRows, leaveRows, pettaRows, salaryHistoryRows, eventOrderRows = [], eventPaymentRows = [] }) {
   const typeModes = new Map((typeRows || []).map(row => [row[TYPE_C.ID] || '', normalizeMode(row[TYPE_C.WORKFLOW])]));
   const dates = listDates(from, to);
-  const blank = () => ({ sales: 0, cashSales: 0, onlineSales: 0, dailyCash: 0, dailyOnline: 0, market: 0, occasional: 0, occasionalCash: 0, cashExpenses: 0, onlineExpenses: 0, salaryPaid: 0, salaryDaySaleCash: 0, salaryCashInHand: 0, salaryOnline: 0, salaryInExpenses: 0 });
+  const blank = () => ({ sales: 0, cashSales: 0, onlineSales: 0, payLaterSales: 0, eventSales: 0, eventCashReceived: 0, eventOnlineReceived: 0, dailyCash: 0, dailyOnline: 0, market: 0, occasional: 0, occasionalCash: 0, cashExpenses: 0, onlineExpenses: 0, salaryPaid: 0, salaryDaySaleCash: 0, salaryCashInHand: 0, salaryOnline: 0, salaryInExpenses: 0 });
   const byDate = new Map(dates.map(date => [date, blank()]));
 
   entryRows.forEach(row => {
@@ -193,7 +196,9 @@ function buildProfitAndLoss({ from, to, expenseRows, entryRows, salesRows, payme
     if (!bucket) return;
     const amount = amountOf(row, ENTRY_C.AMOUNT);
     bucket.sales += amount;
-    if (String(row[ENTRY_C.PAYMENT_TYPE] || '').trim().toLowerCase() === 'cash') bucket.cashSales += amount;
+    // Pay later is receivable: counted in sales but not in Cash In Hand or Online Balance.
+    if (isPayLater(row[ENTRY_C.PAYMENT_TYPE])) bucket.payLaterSales += amount;
+    else if (String(row[ENTRY_C.PAYMENT_TYPE] || '').trim().toLowerCase() === 'cash') bucket.cashSales += amount;
     else bucket.onlineSales += amount;
   });
 
@@ -264,6 +269,23 @@ function buildProfitAndLoss({ from, to, expenseRows, entryRows, salesRows, payme
     bucket.cashSales = bucket.sales;
   });
 
+  // Event orders are sales on the event date; their advances/balances move cash or online on the day paid.
+  eventOrderRows.forEach(row => {
+    if (row[EVENT_C.STATUS] === 'Cancelled') return;
+    const bucket = byDate.get(row[EVENT_C.EVENT_DATE]);
+    if (!bucket) return;
+    const amount = amountOf(row, EVENT_C.ORDER_AMOUNT);
+    bucket.eventSales += amount;
+    bucket.sales += amount;
+  });
+  eventPaymentRows.forEach(row => {
+    const bucket = byDate.get(row[EVENT_PAY_C.DATE]);
+    if (!bucket) return;
+    const amount = amountOf(row, EVENT_PAY_C.AMOUNT);
+    if (row[EVENT_PAY_C.MODE] === 'Online') bucket.eventOnlineReceived += amount;
+    else bucket.eventCashReceived += amount;
+  });
+
   let runningProfitBalance = 0;
   let runningCashInHand = 0;
   let runningOnlineInHand = 0;
@@ -280,8 +302,8 @@ function buildProfitAndLoss({ from, to, expenseRows, entryRows, salesRows, payme
     // Occasional expenses are paid from accumulated profit, not the day's sales.
     const totalCost = bucket.dailyCash + salaryPending + bucket.market;
     const profit = bucket.sales - totalCost;
-    runningCashInHand = round(runningCashInHand + bucket.cashSales - bucket.cashExpenses);
-    runningOnlineInHand = round(runningOnlineInHand + bucket.onlineSales - bucket.onlineExpenses);
+    runningCashInHand = round(runningCashInHand + bucket.cashSales + bucket.eventCashReceived - bucket.cashExpenses);
+    runningOnlineInHand = round(runningOnlineInHand + bucket.onlineSales + bucket.eventOnlineReceived - bucket.onlineExpenses);
     const profitBalancePayments = bucket.dailyOnline + bucket.occasional + bucket.occasionalCash;
     runningProfitBalance = round(runningProfitBalance + profit - profitBalancePayments);
     return {
@@ -289,6 +311,10 @@ function buildProfitAndLoss({ from, to, expenseRows, entryRows, salesRows, payme
       sales: round(bucket.sales),
       cashSales: round(bucket.cashSales),
       onlineSales: round(bucket.onlineSales),
+      payLaterSales: round(bucket.payLaterSales),
+      eventSales: round(bucket.eventSales),
+      eventCashReceived: round(bucket.eventCashReceived),
+      eventOnlineReceived: round(bucket.eventOnlineReceived),
       dailyCashExpense: round(bucket.dailyCash),
       dailyOnlineExpense: round(bucket.dailyOnline),
       occasionalExpense: round(bucket.occasional),
@@ -318,6 +344,10 @@ function buildProfitAndLoss({ from, to, expenseRows, entryRows, salesRows, payme
     sales: sum.sales + day.sales,
     cashSales: sum.cashSales + day.cashSales,
     onlineSales: sum.onlineSales + day.onlineSales,
+    payLaterSales: sum.payLaterSales + day.payLaterSales,
+    eventSales: sum.eventSales + day.eventSales,
+    eventCashReceived: sum.eventCashReceived + day.eventCashReceived,
+    eventOnlineReceived: sum.eventOnlineReceived + day.eventOnlineReceived,
     dailyCashExpense: sum.dailyCashExpense + day.dailyCashExpense,
     dailyOnlineExpense: sum.dailyOnlineExpense + day.dailyOnlineExpense,
     occasionalExpense: sum.occasionalExpense + day.occasionalExpense,
@@ -340,7 +370,7 @@ function buildProfitAndLoss({ from, to, expenseRows, entryRows, salesRows, payme
     cashInHand: day.cashInHand,
     onlineInHand: day.onlineInHand
   }), {
-    sales: 0, cashSales: 0, onlineSales: 0, dailyCashExpense: 0, dailyOnlineExpense: 0, occasionalExpense: 0, occasionalCashExpense: 0, profitBalancePayments: 0, cashExpenses: 0, onlineExpenses: 0, marketExpense: 0,
+    sales: 0, cashSales: 0, onlineSales: 0, payLaterSales: 0, eventSales: 0, eventCashReceived: 0, eventOnlineReceived: 0, dailyCashExpense: 0, dailyOnlineExpense: 0, occasionalExpense: 0, occasionalCashExpense: 0, profitBalancePayments: 0, cashExpenses: 0, onlineExpenses: 0, marketExpense: 0,
     salaryGross: 0, salaryPaid: 0, salaryDaySaleCash: 0, salaryCashInHand: 0, salaryOnline: 0, salaryInExpenses: 0, pettaTotal: 0, salaryPending: 0, totalCost: 0, profit: 0, profitBalance: 0, cashInHand: 0, onlineInHand: 0
   });
 
@@ -539,7 +569,7 @@ router.get('/profit-loss', requireSuperUser, async (req, res) => {
       return res.status(400).json({ success: false, message: `Date range cannot exceed ${MAX_RANGE_DAYS} days.` });
     }
 
-    const [expenseRows, entryRows, salesRows, paymentRows, typeRows, employeeRows, leaveRows, pettaRows, salaryHistoryRows, holidayRows] = await Promise.all([
+    const [expenseRows, entryRows, salesRows, paymentRows, typeRows, employeeRows, leaveRows, pettaRows, salaryHistoryRows, holidayRows, eventOrderRows, eventPaymentRows] = await Promise.all([
       getAllRows(SHEETS.EXPENSES),
       getAllRows(SHEETS.SALES_ENTRIES),
       getAllRows(SHEETS.SALES),
@@ -549,14 +579,16 @@ router.get('/profit-loss', requireSuperUser, async (req, res) => {
       getAllRows(SHEETS.LEAVES),
       getAllRows(SHEETS.PETTA_HISTORY),
       getAllRows(SHEETS.SALARY_HISTORY),
-      getAllRows(SHEETS.RESTAURANT_HOLIDAYS)
+      getAllRows(SHEETS.RESTAURANT_HOLIDAYS),
+      getAllRows(SHEETS.EVENT_ORDERS),
+      getAllRows(SHEETS.EVENT_PAYMENTS)
     ]);
 
     const closureLeaves = holidayLeaveRecords(holidayRows, employeeRows).map(leave => [
       leave.id, leave.employeeId, leave.employeeName, leave.startDateTime, leave.endDateTime,
       leave.remarks, leave.createdBy, leave.createdAt
     ]);
-    const { days, totals } = buildProfitAndLoss({ from, to, expenseRows, entryRows, salesRows, paymentRows, typeRows, employeeRows, leaveRows: [...leaveRows, ...closureLeaves], pettaRows, salaryHistoryRows });
+    const { days, totals } = buildProfitAndLoss({ from, to, expenseRows, entryRows, salesRows, paymentRows, typeRows, employeeRows, leaveRows: [...leaveRows, ...closureLeaves], pettaRows, salaryHistoryRows, eventOrderRows, eventPaymentRows });
     const analytics = buildAnalytics({ from, to, days, expenseRows, entryRows, typeRows });
 
     res.json({ success: true, data: { range: { from, to }, days, totals, analytics } });

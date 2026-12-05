@@ -40,11 +40,13 @@ test('unpaid holidays remove salary and petta once, preserve payments and bonuse
   const payments = [{ paymentDate: '2026-01-03', amount: 50, bonusAmount: 50 }];
   const args = { employee, leaves, payments, start: new Date('2026-01-01T00:00'), end: new Date('2026-01-04T00:00') };
   const result = context.calculateEmployeeDetailSalary(args);
+  assert.equal(result.totalDays, '2.0', 'restaurant holidays are not counted as days');
   assert.equal(result.workedDays, '2.0');
-  assert.equal(result.leaveDays, '2.0');
+  assert.equal(result.leaveDays, '0.0', 'personal leave on a closure day is not counted');
   assert.equal(result.holidayDays, '2.0');
   assert.equal(result.earnedSalary, 230);
   assert.equal(result.totalPaid, 50);
+  assert.equal(result.totalPetta, 20, 'petta is paid only on worked days');
   assert.equal(result.balance, 80);
   const later = context.calculateEmployeeDetailSalary({ ...args, start: new Date('2026-01-04T00:00') });
   assert.equal(later.periods[0].opening, -10);
@@ -72,14 +74,17 @@ test('overview and day summary use global closures for regular and daily-pay emp
   assert.equal(directory.daySalaryRow({ ...employee, startDate: '2026-01-03' }, '2026-01-02').worked, 0);
 });
 
-test('employee holiday history is read-only and safely labels the closure', () => {
+test('employee leave history hides restaurant holidays and keeps personal leave actions', () => {
   const context = page('employee-salary.js', 'employee-detail.js');
   context.formatDateTime = value => value;
   const leaves = holidayLeaveRecords([['holiday', '2026-01-02', '2026-01-03', '<b>Festival</b>']], [employeeRow]);
   const html = context.renderLeaveRows(leaves);
-  assert.match(html, /Restaurant holiday · Unpaid/);
-  assert.match(html, /&lt;b&gt;Festival&lt;\/b&gt;/);
-  assert.doesNotMatch(html, /deleteLeave|closeLeave/);
+  assert.match(html, /No leave records/);
+  assert.doesNotMatch(html, /Festival|Restaurant holiday/);
+  const personal = context.renderLeaveRows([...leaves, { id: 'p1', startDateTime: '2026-01-05T00:00', endDateTime: '2026-01-06T00:00', remarks: 'Sick' }]);
+  assert.match(personal, /Sick/);
+  assert.match(personal, /deleteLeave\('p1'\)/);
+  assert.doesNotMatch(personal, /Festival/);
 });
 
 test('settlement and PDF use holiday-aware carry-forward and summary totals', () => {
@@ -104,7 +109,7 @@ test('settlement and PDF use holiday-aware carry-forward and summary totals', ()
   const result = directory.employeeDetailExportData(employee, data);
   assert.equal(result.salary.holidayDays, '2.0');
   assert.equal(result.salary.balance, 80);
-  assert.match(directory.employeeDetailPdfHtml([employee], data), /Restaurant Holiday Days/);
+  assert.doesNotMatch(directory.employeeDetailPdfHtml([employee], data), /Restaurant Holiday Days/);
 });
 
 test('dashboard excludes closures on exact dates and does not double-count overlapping personal leave', async () => {

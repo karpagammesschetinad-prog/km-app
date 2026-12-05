@@ -11,7 +11,7 @@ const editor = { id: 'cashier', username: 'cashier', role: 'cashier', permission
 test.beforeEach(() => {
   sheets.reset();
   sheets.setRows(SHEETS.EXPENSE_CATEGORY_TYPES, [['type-a', 'General', 1, 'Active', 'All', '']]);
-  sheets.setRows(SHEETS.EXPENSE_CATEGORIES, [[id, 'Milk', 1, 'Active', 'type-a', '']]);
+  sheets.setRows(SHEETS.EXPENSE_CATEGORIES, [[id, 'Milk', 1, 'Active', 'type-a', '', '', '', '', '', 'TRUE']]);
   server.loginAs(editor);
 });
 test.after(() => server.close());
@@ -41,7 +41,7 @@ test('opening balance requires authentication and expense edit permission', asyn
 test('opening balance respects restricted category type access', async () => {
   sheets.setRows(SHEETS.EXPENSE_CATEGORY_TYPES, [['type-a', 'General', 1, 'Active', 'Limited', 'owner']]);
   assert.equal((await server.request('PUT', `/api/categories/${id}/opening-balance`, { openingBalance: 100 })).status, 403);
-  assert.equal(sheets.getRows(SHEETS.EXPENSE_CATEGORIES)[0][6], undefined);
+  assert.equal(sheets.getRows(SHEETS.EXPENSE_CATEGORIES)[0][6], '');
 });
 
 test('invalid opening amounts and unknown categories cannot change data', async () => {
@@ -49,7 +49,23 @@ test('invalid opening amounts and unknown categories cannot change data', async 
     assert.equal((await server.request('PUT', `/api/categories/${id}/opening-balance`, { openingBalance })).status, 400);
   }
   assert.equal((await server.request('PUT', '/api/categories/missing/opening-balance', { openingBalance: 1 })).status, 404);
-  assert.equal(sheets.getRows(SHEETS.EXPENSE_CATEGORIES)[0][6], undefined);
+  assert.equal(sheets.getRows(SHEETS.EXPENSE_CATEGORIES)[0][6], '');
+});
+
+test('payment pending option is saved per category and gates the pending balance', async () => {
+  server.loginAs(owner);
+  let updated = await server.request('PUT', `/api/categories/${id}`, { paymentPending: false });
+  assert.equal(updated.body.data.paymentPending, false);
+  assert.equal(sheets.getRows(SHEETS.EXPENSE_CATEGORIES)[0][10], '');
+  const rejected = await server.request('PUT', `/api/categories/${id}/opening-balance`, { openingBalance: 100 });
+  assert.equal(rejected.status, 400);
+  assert.match(rejected.body.message, /Payment pending is not enabled/);
+  updated = await server.request('PUT', `/api/categories/${id}`, { paymentPending: true });
+  assert.equal(sheets.getRows(SHEETS.EXPENSE_CATEGORIES)[0][10], 'TRUE');
+  assert.equal((await server.request('GET', '/api/categories')).body.data[0].paymentPending, true);
+  assert.equal((await server.request('PUT', `/api/categories/${id}/opening-balance`, { openingBalance: 100 })).status, 200);
+  const created = await server.request('POST', '/api/categories', { name: 'Gas', typeId: 'type-a' });
+  assert.equal(created.body.data.paymentPending, false);
 });
 
 test('ordinary category edits preserve the opening balance and audit fields', async () => {
@@ -59,6 +75,24 @@ test('ordinary category edits preserve the opening balance and audit fields', as
   assert.equal(updated.status, 200);
   assert.equal(updated.body.data.openingBalance, 700);
   assert.equal(updated.body.data.balanceUpdatedBy, 'cashier');
+});
+
+test('category type expenses-per-row defaults to one and persists two without changing other settings', async () => {
+  server.loginAs(owner);
+  let types = await server.request('GET', '/api/categories/types/all');
+  assert.equal(types.body.data[0].expensesPerRow, 1);
+  const updated = await server.request('PUT', '/api/categories/types/type-a', { expensesPerRow: 2 });
+  assert.equal(updated.status, 200);
+  assert.equal(updated.body.data.expensesPerRow, 2);
+  assert.equal(sheets.getRows(SHEETS.EXPENSE_CATEGORY_TYPES)[0][9], 2);
+  assert.equal(sheets.getRows(SHEETS.EXPENSE_CATEGORY_TYPES)[0][1], 'General');
+  await server.request('PUT', '/api/categories/types/type-a', { displayText: 'Morning' });
+  types = await server.request('GET', '/api/categories/types/all');
+  assert.equal(types.body.data[0].expensesPerRow, 2);
+  for (const expensesPerRow of [5, 'abc', 0]) {
+    const created = await server.request('POST', '/api/categories/types', { name: `T${expensesPerRow}`, expensesPerRow });
+    assert.equal(created.body.data.expensesPerRow, 1);
+  }
 });
 
 test('handpick quantity setting can be enabled, read and disabled without changing balances', async () => {

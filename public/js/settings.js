@@ -272,7 +272,10 @@ document.addEventListener('DOMContentLoaded', async () => {
   document.getElementById('settingsForm').addEventListener('submit', async event => {
     event.preventDefault();
     try {
-      await saveSettings();
+      if (await saveSettings()) markUnsavedChangesSaved();
     } catch (err) { showNotification('Save failed: ' + err.message, 'danger'); }
+  });
+  trackUnsavedChanges(document.getElementById('settingsForm'), {
+    onSave: async () => { if (await saveSettings()) markUnsavedChangesSaved(); }
   });
 });

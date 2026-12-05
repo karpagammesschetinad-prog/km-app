@@ -7,8 +7,8 @@ const { requireAuth, requireSuperUser } = require('../middleware/authMiddleware'
 const SHEET = SHEETS.EXPENSE_CATEGORIES;
 const TYPE_SHEET = SHEETS.EXPENSE_CATEGORY_TYPES;
 const QUANTITY_SHEET = SHEETS.EXPENSE_QUANTITY_CATEGORIES;
-const C = { ID: 0, NAME: 1, ORDER: 2, STATUS: 3, TYPE_ID: 4, EXCLUDE_CASH: 5, OPENING_BALANCE: 6, BALANCE_UPDATED_BY: 7, BALANCE_UPDATED_AT: 8, HANDPICK_QUANTITIES: 9 };
-const T = { ID: 0, NAME: 1, ORDER: 2, STATUS: 3, ACCESS_MODE: 4, ALLOWED_USERS: 5, DISPLAY_TEXT: 6, WORKFLOW: 7, CASH_ENABLED: 8 };
+const C = { ID: 0, NAME: 1, ORDER: 2, STATUS: 3, TYPE_ID: 4, EXCLUDE_CASH: 5, OPENING_BALANCE: 6, BALANCE_UPDATED_BY: 7, BALANCE_UPDATED_AT: 8, HANDPICK_QUANTITIES: 9, PAYMENT_PENDING: 10 };
+const T = { ID: 0, NAME: 1, ORDER: 2, STATUS: 3, ACCESS_MODE: 4, ALLOWED_USERS: 5, DISPLAY_TEXT: 6, WORKFLOW: 7, CASH_ENABLED: 8, EXPENSES_PER_ROW: 9 };
 const Q = { ID: 0, CATEGORY_ID: 1, NAME: 2, UNIT: 3, ORDER: 4, STATUS: 5, AUTO_CONSUME: 6, DEFAULT_QUANTITY: 7 };
 const EXPENSE_C = { CATEGORY: 2, EMPLOYEE_ID: 5, TYPE_ID: 13, ON_SPOT: 14 };
 const QUANTITY_UNITS = new Set(['KG', 'Grams', 'Litre', 'Count']);
@@ -22,6 +22,14 @@ function normalizeWorkflow(value) {
   return 'Daily Cash';
 }
 
+function normalizeExpensesPerRow(value) {
+  return parseInt(value) === 2 ? 2 : 1;
+}
+
+function typeRowValues(type) {
+  return [type.id, type.name, type.sortOrder, type.status, type.accessMode, type.allowedUserIds.join(','), type.displayText || type.name, type.workflow, type.cashEnabled ? 'TRUE' : 'FALSE', type.expensesPerRow];
+}
+
 function typeRowToObj(row) {
   const workflow = normalizeWorkflow(row[T.WORKFLOW]);
   const cashEnabled = row[T.CASH_ENABLED] === undefined || row[T.CASH_ENABLED] === ''
@@ -32,6 +40,7 @@ function typeRowToObj(row) {
     status: row[T.STATUS] || 'Active', accessMode: row[T.ACCESS_MODE] === 'Limited' ? 'Limited' : 'All',
     workflow,
     cashEnabled,
+    expensesPerRow: normalizeExpensesPerRow(row[T.EXPENSES_PER_ROW]),
     allowedUserIds: String(row[T.ALLOWED_USERS] || '').split(',').map(v => v.trim()).filter(Boolean)
   };
 }
@@ -65,12 +74,13 @@ function rowToObj(row) {
     openingBalance: parseFloat(row[C.OPENING_BALANCE]) || 0,
     balanceUpdatedBy: row[C.BALANCE_UPDATED_BY] || '',
     balanceUpdatedAt: row[C.BALANCE_UPDATED_AT] || '',
-    handpickQuantities: String(row[C.HANDPICK_QUANTITIES] || '').toLowerCase() === 'true'
+    handpickQuantities: String(row[C.HANDPICK_QUANTITIES] || '').toLowerCase() === 'true',
+    paymentPending: String(row[C.PAYMENT_PENDING] || '').toLowerCase() === 'true'
   };
 }
 
 function objToRow(o) {
-  return [o.id, o.name, o.sortOrder, o.status, o.typeId || '', o.excludeDailyCashSales ? 'TRUE' : '', o.openingBalance || 0, o.balanceUpdatedBy || '', o.balanceUpdatedAt || '', o.handpickQuantities ? 'TRUE' : ''];
+  return [o.id, o.name, o.sortOrder, o.status, o.typeId || '', o.excludeDailyCashSales ? 'TRUE' : '', o.openingBalance || 0, o.balanceUpdatedBy || '', o.balanceUpdatedAt || '', o.handpickQuantities ? 'TRUE' : '', o.paymentPending === true ? 'TRUE' : ''];
 }
 
 function quantityRowToObj(row) {
@@ -134,7 +144,8 @@ router.post('/', requireSuperUser, async (req, res) => {
       sortOrder: parseInt(sortOrder) || maxOrder + 1,
       status, typeId,
       excludeDailyCashSales: !!excludeDailyCashSales,
-      handpickQuantities: req.body.handpickQuantities === true
+      handpickQuantities: req.body.handpickQuantities === true,
+      paymentPending: req.body.paymentPending === true
     };
     await appendRow(SHEET, objToRow(obj));
     res.status(201).json({ success: true, data: obj });
@@ -156,6 +167,9 @@ router.put('/:id/opening-balance', requireAuth, async (req, res) => {
     const found = await findRowById(SHEET, req.params.id);
     if (!found) return res.status(404).json({ success: false, message: 'Category not found.' });
     const existing = rowToObj(found.row);
+    if (!existing.paymentPending) {
+      return res.status(400).json({ success: false, message: 'Payment pending is not enabled for this category.' });
+    }
     const types = await getTypes();
     const type = existing.typeId ? types.find(item => item.id === existing.typeId) : getLegacyDefaultType(types);
     if (!type || !canUseType(type, user)) return res.status(403).json({ success: false, message: 'Access denied for this category type.' });
@@ -182,6 +196,7 @@ router.put('/:id([0-9a-fA-F-]{36})', requireSuperUser, async (req, res) => {
       }
     }
     updated.sortOrder = parseInt(updated.sortOrder) || existing.sortOrder;
+    updated.paymentPending = updated.paymentPending === true;
     await updateRow(SHEET, found.index, objToRow(updated));
     if (updated.name !== existing.name) {
       const expenseRows = await getAllRows(SHEETS.EXPENSES);
@@ -285,8 +300,8 @@ router.post('/types', requireSuperUser, async (req, res) => {
     if (!name || !String(name).trim()) return res.status(400).json({ success: false, message: 'Type name is required.' });
     const rows = await getAllRows(TYPE_SHEET);
     const normalizedWorkflow = normalizeWorkflow(workflow);
-    const obj = { id: uuidv4(), name: String(name).trim(), displayText: String(displayText || name).trim(), sortOrder: parseInt(sortOrder) || rows.length + 1, status, accessMode: accessMode === 'Limited' ? 'Limited' : 'All', allowedUserIds: Array.isArray(allowedUserIds) ? allowedUserIds : [], workflow: normalizedWorkflow, cashEnabled: req.body.cashEnabled === undefined ? ['Daily Cash', 'Daily Non Cash', 'Occasional Cash'].includes(normalizedWorkflow) : req.body.cashEnabled === true };
-    await appendRow(TYPE_SHEET, [obj.id, obj.name, obj.sortOrder, obj.status, obj.accessMode, obj.allowedUserIds.join(','), obj.displayText || obj.name, obj.workflow, obj.cashEnabled ? 'TRUE' : 'FALSE']);
+    const obj = { id: uuidv4(), name: String(name).trim(), displayText: String(displayText || name).trim(), sortOrder: parseInt(sortOrder) || rows.length + 1, status, accessMode: accessMode === 'Limited' ? 'Limited' : 'All', allowedUserIds: Array.isArray(allowedUserIds) ? allowedUserIds : [], workflow: normalizedWorkflow, cashEnabled: req.body.cashEnabled === undefined ? ['Daily Cash', 'Daily Non Cash', 'Occasional Cash'].includes(normalizedWorkflow) : req.body.cashEnabled === true, expensesPerRow: normalizeExpensesPerRow(req.body.expensesPerRow) };
+    await appendRow(TYPE_SHEET, typeRowValues(obj));
     res.status(201).json({ success: true, data: obj });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 });
@@ -299,7 +314,9 @@ router.put('/types/:id', requireSuperUser, async (req, res) => {
     const updated = { ...existing, ...req.body, id: existing.id, accessMode: req.body.accessMode === 'Limited' ? 'Limited' : (req.body.accessMode || existing.accessMode), allowedUserIds: Array.isArray(req.body.allowedUserIds) ? req.body.allowedUserIds : existing.allowedUserIds };
     updated.workflow = normalizeWorkflow(updated.workflow);
     updated.cashEnabled = req.body.cashEnabled === undefined ? existing.cashEnabled : req.body.cashEnabled === true;
-    await updateRow(TYPE_SHEET, found.index, [updated.id, updated.name, parseInt(updated.sortOrder) || existing.sortOrder, updated.status, updated.accessMode, updated.allowedUserIds.join(','), updated.displayText || updated.name, updated.workflow, updated.cashEnabled ? 'TRUE' : 'FALSE']);
+    updated.expensesPerRow = req.body.expensesPerRow === undefined ? existing.expensesPerRow : normalizeExpensesPerRow(req.body.expensesPerRow);
+    updated.sortOrder = parseInt(updated.sortOrder) || existing.sortOrder;
+    await updateRow(TYPE_SHEET, found.index, typeRowValues(updated));
     if (updated.name !== existing.name) {
       const expenseRows = await getAllRows(SHEETS.EXPENSES);
       for (let index = 0; index < expenseRows.length; index++) {

@@ -289,7 +289,16 @@ async function getExpenseAccess(user, includeInactive = false) {
   const categoryTypes = new Map(categoryRows.map(row => [row[1] || '', row[4] || legacyType?.[TYPE_C.ID] || '']));
   const typeModes = new Map(typeRows.map(row => [row[TYPE_C.ID] || '', workflowToMode(row[TYPE_C.WORKFLOW])]));
   const allowedCategories = new Set(categoryRows.filter(row => (includeInactive || (row[3] || 'Active') === 'Active') && (row[4] ? allowedTypes.has(row[4]) : !legacyType || typeAllowed(legacyType, user))).map(row => row[1] || ''));
-  return { allowedTypes, allowedCategories, categoryTypes, typeModes, legacyTypeId: legacyType?.[TYPE_C.ID] || '' };
+  const paymentPendingCategories = new Set(categoryRows
+    .filter(row => String(row[CATEGORY_PAYMENT_PENDING_COL] || '').toLowerCase() === 'true')
+    .map(row => paymentPendingKey(row[4] || legacyType?.[TYPE_C.ID] || '', row[1])));
+  return { allowedTypes, allowedCategories, categoryTypes, typeModes, paymentPendingCategories, legacyTypeId: legacyType?.[TYPE_C.ID] || '' };
+}
+
+const CATEGORY_PAYMENT_PENDING_COL = 10;
+
+function paymentPendingKey(typeId, category) {
+  return JSON.stringify([String(typeId || ''), String(category || '').trim().toLowerCase()]);
 }
 
 function rowToObj(row) {
@@ -706,6 +715,9 @@ router.post('/occasional', requireAuth, async (req, res) => {
     if (!access.allowedTypes.has(typeId) || !access.allowedCategories.has(String(category)) || !isOccasionalMode(typeMode)) {
       return res.status(403).json({ success: false, message: 'You do not have access to this occasional expense category.' });
     }
+    if (parsedAmount === 0 && !access.paymentPendingCategories.has(paymentPendingKey(typeId, category))) {
+      return res.status(400).json({ success: false, message: 'Payment pending is not enabled for this category. Enter the amount paid.' });
+    }
     const rows = await getAllRows(SHEET);
     if (rows.map(rowToObj).some(existing => expenseIdentity(existing.date, existing.typeId, existing.category) === expenseIdentity(date, typeId, category))) {
       return res.status(409).json({ success: false, message: 'An expense already exists for this date, category type, and category.' });
@@ -755,6 +767,10 @@ router.put('/occasional/:id', requireAuth, async (req, res) => {
     const typeMode = access.typeModes.get(typeId);
     if (!access.allowedTypes.has(existing.typeId) || !access.allowedTypes.has(typeId) || !access.allowedCategories.has(String(category)) || !isOccasionalMode(typeMode)) {
       return res.status(403).json({ success: false, message: 'You do not have access to this occasional expense category.' });
+    }
+    // Expenses already pending stay editable (e.g. quantities) even if the option was later turned off.
+    if (parsedAmount === 0 && existing.amount !== 0 && !access.paymentPendingCategories.has(paymentPendingKey(typeId, category))) {
+      return res.status(400).json({ success: false, message: 'Payment pending is not enabled for this category. Enter the amount paid.' });
     }
     const rows = await getAllRows(SHEET);
     if (rows.map(rowToObj).some(row => row.id !== existing.id &&

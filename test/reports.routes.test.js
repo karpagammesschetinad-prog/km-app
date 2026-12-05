@@ -96,6 +96,47 @@ test('sales come from all payment types and shifts', async () => {
   assert.equal(res.body.data.days[0].onlineSales, 650);
 });
 
+test('direct transfer counts as online while pay later is receivable sales only', async () => {
+  sheets.setRows(SHEETS.SALES_ENTRIES, [
+    entryRow({ id: 'e1', amount: 1000 }),
+    entryRow({ id: 'e2', paymentType: 'Direct Transfer', amount: 400 }),
+    entryRow({ id: 'e3', shift: 'Night', paymentType: 'Pay Later', amount: 250 })
+  ]);
+
+  const res = await server.request('GET', url('2026-02-02', '2026-02-02'));
+  const [day] = res.body.data.days;
+  assert.equal(day.sales, 1650);
+  assert.equal(day.cashSales, 1000);
+  assert.equal(day.onlineSales, 400);
+  assert.equal(day.payLaterSales, 250);
+  assert.equal(day.cashInHand, 1000);
+  assert.equal(day.onlineInHand, 400);
+  assert.equal(day.profit, 1650);
+  assert.equal(res.body.data.totals.payLaterSales, 250);
+});
+
+test('event orders are sales on the event date; advances move cash/online on the day received', async () => {
+  sheets.setRows(SHEETS.EVENT_ORDERS, [
+    ['ev1', 'Priya', '', '2026-02-03', '18:00', 5000, '', 'Booked', '', 'cashier', '', '', ''],
+    ['ev2', 'Ravi', '', '2026-02-03', '12:00', 800, '', 'Cancelled', '', 'cashier', '', '', '']
+  ]);
+  sheets.setRows(SHEETS.EVENT_PAYMENTS, [
+    ['p1', 'ev1', '2026-02-02', 2000, 'Cash', 'Advance', '', 'cashier', ''],
+    ['p2', 'ev1', '2026-02-03', 1000, 'Online', 'Balance', '', 'cashier', '']
+  ]);
+
+  const res = await server.request('GET', url('2026-02-02', '2026-02-03'));
+  const [advanceDay, eventDay] = res.body.data.days;
+  assert.equal(advanceDay.sales, 0, 'advance is not a sale');
+  assert.equal(advanceDay.cashInHand, 2000);
+  assert.equal(eventDay.eventSales, 5000, 'cancelled orders are excluded');
+  assert.equal(eventDay.sales, 5000);
+  assert.equal(eventDay.profit, 5000);
+  assert.equal(eventDay.cashInHand, 2000);
+  assert.equal(eventDay.onlineInHand, 1000);
+  assert.equal(res.body.data.totals.eventCashReceived, 2000);
+});
+
 test('market expenses are attributed to the previous day that funded them', async () => {
   sheets.setRows(SHEETS.SALES_ENTRIES, [entryRow({ amount: 1000 })]);
   sheets.setRows(SHEETS.EXPENSES, [

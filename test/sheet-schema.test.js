@@ -130,10 +130,15 @@ const CASES = [
     columns: {
       ID: 'ID', NAME: 'Name', ORDER: 'SortOrder', STATUS: 'Status',
       TYPE_ID: 'CategoryTypeID', EXCLUDE_CASH: 'ExcludeDailyCashSales', OPENING_BALANCE: 'OpeningBalance',
-      BALANCE_UPDATED_BY: 'BalanceUpdatedBy', BALANCE_UPDATED_AT: 'BalanceUpdatedAt', HANDPICK_QUANTITIES: 'HandpickQuantities'
+      BALANCE_UPDATED_BY: 'BalanceUpdatedBy', BALANCE_UPDATED_AT: 'BalanceUpdatedAt', HANDPICK_QUANTITIES: 'HandpickQuantities',
+      PAYMENT_PENDING: 'PaymentPending'
     }
   },
   { file: 'categories.js', constant: 'EXPENSE_C', sheet: 'EXPENSES', columns: EXPENSE_COLUMNS },
+  {
+    file: 'categories.js', constant: 'T', sheet: 'EXPENSE_CATEGORY_TYPES',
+    columns: { ...CATEGORY_TYPE_COLUMNS, DISPLAY_TEXT: 'DisplayText', EXPENSES_PER_ROW: 'ExpensesPerRow' }
+  },
   { file: 'reports.js', constant: 'C', sheet: 'EXPENSES', columns: EXPENSE_COLUMNS },
   { file: 'reports.js', constant: 'TYPE_C', sheet: 'EXPENSE_CATEGORY_TYPES', columns: CATEGORY_TYPE_COLUMNS },
   {
@@ -182,6 +187,23 @@ const CASES = [
     }
   },
   { file: 'users.js', constant: 'C', sheet: 'USERS', columns: USER_COLUMNS },
+  {
+    file: 'eventOrders.js', constant: 'C', sheet: 'EVENT_ORDERS',
+    columns: {
+      ID: 'ID', CUSTOMER: 'CustomerName', PHONE: 'Phone', EVENT_DATE: 'EventDate', DELIVERY_TIME: 'DeliveryTime',
+      ORDER_AMOUNT: 'OrderAmount', DESCRIPTION: 'Description', STATUS: 'Status', BILL_IMAGE: 'BillImage',
+      CREATED_BY: 'CreatedBy', CREATED_AT: 'CreatedAt', UPDATED_BY: 'UpdatedBy', UPDATED_AT: 'UpdatedAt'
+    }
+  },
+  {
+    file: 'eventOrders.js', constant: 'P', sheet: 'EVENT_PAYMENTS',
+    columns: {
+      ID: 'ID', ORDER_ID: 'OrderID', DATE: 'PaymentDate', AMOUNT: 'Amount', MODE: 'PaymentMode', KIND: 'Kind',
+      REMARKS: 'Remarks', CREATED_BY: 'CreatedBy', CREATED_AT: 'CreatedAt'
+    }
+  },
+  { file: 'reports.js', constant: 'EVENT_C', sheet: 'EVENT_ORDERS', columns: { EVENT_DATE: 'EventDate', ORDER_AMOUNT: 'OrderAmount', STATUS: 'Status' } },
+  { file: 'reports.js', constant: 'EVENT_PAY_C', sheet: 'EVENT_PAYMENTS', columns: { DATE: 'PaymentDate', AMOUNT: 'Amount', MODE: 'PaymentMode' } },
   { file: 'auth.js', constant: 'C', sheet: 'USERS', columns: USER_COLUMNS }
 ];
 

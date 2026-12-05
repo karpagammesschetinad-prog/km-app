@@ -20,7 +20,7 @@ const CATEGORY_TYPES = [
 const CATEGORIES = [
   ['cat-milk', 'Milk', 1, 'Active', 'type-cash'],
   ['cat-secret', 'Owner Draw', 2, 'Active', 'type-limited'],
-  ['cat-repair', 'Repair', 3, 'Active', 'type-occasional']
+  ['cat-repair', 'Repair', 3, 'Active', 'type-occasional', '', '', '', '', '', 'TRUE']
 ];
 
 function expenseRow(overrides = {}) {
@@ -690,6 +690,20 @@ test('occasional amounts reject invalid values and zero cannot pay linked receip
   const linked = await server.request('POST', '/api/expenses/occasional', { ...payload, amount: 0, linkedUnpaid: [{ unpaidId: 'r1', amount: 10 }] });
   assert.equal(linked.status, 400);
   assert.equal(sheets.getRows(SHEETS.EXPENSES).length, 0);
+});
+
+test('zero-amount (payment pending) occasional expenses need the category option, but existing ones stay editable', async () => {
+  sheets.setRows(SHEETS.EXPENSE_CATEGORIES, CATEGORIES.map(row => row[1] === 'Repair' ? row.slice(0, 5) : row));
+  const payload = { date: '2026-01-05', category: 'Repair', typeId: 'type-occasional' };
+  const rejected = await server.request('POST', '/api/expenses/occasional', { ...payload, amount: 0 });
+  assert.equal(rejected.status, 400);
+  assert.match(rejected.body.message, /Payment pending is not enabled/);
+  assert.equal((await server.request('POST', '/api/expenses/occasional', { ...payload, amount: 120 })).status, 201);
+  const id = sheets.getRows(SHEETS.EXPENSES)[0][0];
+  assert.equal((await server.request('PUT', `/api/expenses/occasional/${id}`, { ...payload, amount: 0 })).status, 400);
+  sheets.setRows(SHEETS.EXPENSES, [expenseRow({ id: 'legacy', category: 'Repair', typeId: 'type-occasional', mode: 'Occasional', amount: 0 })]);
+  const quantities = [{ quantityCategoryId: 'parts', name: 'Parts', unit: 'Count', amount: 2, unitPrice: 75 }];
+  assert.equal((await server.request('PUT', '/api/expenses/occasional/legacy', { ...payload, amount: 0, quantities })).status, 200);
 });
 
 test('Occasional Cash workflow uses the occasional expense entry flow and preserves its mode', async () => {

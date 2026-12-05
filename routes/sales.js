@@ -3,6 +3,7 @@ const router = express.Router();
 const { v4: uuidv4 } = require('uuid');
 const { SHEETS, getAllRows, appendRow, updateRow, findRowById } = require('../services/googleSheets');
 const { requireAuth, requireSuperUser } = require('../middleware/authMiddleware');
+const { isPayLater } = require('../config/salesPaymentTypes');
 
 const C = { ID: 0, DATE: 1, MORNING: 2, AFTERNOON: 3, DINNER: 4, TOTAL: 5, EXPENSES: 6, REMAINING: 7, ENTERED_BY: 8, CREATED_AT: 9, MORNING_BY: 10, AFTERNOON_BY: 11, DINNER_BY: 12 };
 const EXPENSE = { DATE: 1, AMOUNT: 4, TYPE_ID: 13, SHIFT: 16, EMP_ID: 5, MODE: 17 };
@@ -90,18 +91,22 @@ function shiftExpenseTotals(rows, date, categoryTypes) {
 
 function salesEntryTotals(rows, date, shiftExpenses) {
   const remainingByShift = { Morning: 0, Afternoon: 0, Night: 0 };
+  const payLaterByShift = { Morning: 0, Afternoon: 0, Night: 0 };
   let daySales = 0;
   rows.filter(row => row[SALES_ENTRY.DATE] === date).forEach(row => {
     const shift = normalizeSalesShift(row[SALES_ENTRY.SHIFT]);
     const amount = parseFloat(row[SALES_ENTRY.AMOUNT]) || 0;
     if (shift === 'Morning' || shift === 'Afternoon' || shift === 'Night') {
+      // Pay later is a receivable: part of sales, but not money remaining in hand.
+      if (isPayLater(row[SALES_ENTRY.PAYMENT_TYPE])) { payLaterByShift[shift] += amount; return; }
       const isCash = String(row[SALES_ENTRY.PAYMENT_TYPE] || '').trim().toLowerCase() === 'cash';
       remainingByShift[shift] += isCash ? amount - (shiftExpenses[shift] || 0) : amount;
     } else if (shift === 'Day') {
       daySales += amount;
     }
   });
-  return { remainingByShift, daySales };
+  const payLater = Object.values(payLaterByShift).reduce((sum, value) => sum + value, 0);
+  return { remainingByShift, payLaterByShift, payLater, daySales };
 }
 
 router.get('/', requireAuth, async (req, res) => {
@@ -123,20 +128,22 @@ router.get('/', requireAuth, async (req, res) => {
       Afternoon: summaryRows.reduce((total, row) => total + row.afternoon, 0),
       Night: summaryRows.reduce((total, row) => total + row.dinner, 0)
     };
+    const payLaterByShift = hasEntryData ? entryTotals.payLaterByShift : { Morning: 0, Afternoon: 0, Night: 0 };
     const shiftSales = {
-      Morning: remainingByShift.Morning + shiftExpenses.Morning,
-      Afternoon: remainingByShift.Afternoon + shiftExpenses.Afternoon,
-      Night: remainingByShift.Night + shiftExpenses.Night
+      Morning: remainingByShift.Morning + shiftExpenses.Morning + payLaterByShift.Morning,
+      Afternoon: remainingByShift.Afternoon + shiftExpenses.Afternoon + payLaterByShift.Afternoon,
+      Night: remainingByShift.Night + shiftExpenses.Night + payLaterByShift.Night
     };
     const remainingSales = hasEntryData
       ? Object.values(entryTotals.remainingByShift).reduce((total, value) => total + value, 0) + entryTotals.daySales
       : Object.values(remainingByShift).reduce((total, value) => total + value, 0);
-    const totalSales = hasEntryData ? dailyExpenseTotal + remainingSales : Object.values(shiftSales).reduce((total, value) => total + value, 0);
+    const payLater = hasEntryData ? entryTotals.payLater : 0;
+    const totalSales = hasEntryData ? dailyExpenseTotal + remainingSales + payLater : Object.values(shiftSales).reduce((total, value) => total + value, 0);
     // Keep Dinner aliases for older clients still reading Dinner keys.
     const shiftExpensesWithAliases = { ...shiftExpenses, Dinner: shiftExpenses.Night };
     const remainingByShiftWithAliases = { ...remainingByShift, Dinner: remainingByShift.Night };
     const shiftSalesWithAliases = { ...shiftSales, Dinner: shiftSales.Night };
-    res.json({ success: true, data: { date, rows: salesRows.map(rowToObj), summary: { totalSales, expenseTotal: dailyExpenseTotal, remaining: hasEntryData ? remainingSales : totalSales - dailyExpenseTotal, remainingByShift: remainingByShiftWithAliases, shiftExpenses: shiftExpensesWithAliases, shiftSales: shiftSalesWithAliases } } });
+    res.json({ success: true, data: { date, rows: salesRows.map(rowToObj), summary: { totalSales, expenseTotal: dailyExpenseTotal, payLater, remaining: hasEntryData ? remainingSales : totalSales - dailyExpenseTotal, remainingByShift: remainingByShiftWithAliases, shiftExpenses: shiftExpensesWithAliases, shiftSales: shiftSalesWithAliases } } });
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 });
 
@@ -162,7 +169,7 @@ router.get('/history', requireSuperUser, async (req, res) => {
       const shiftExpenses = shiftExpenseTotals(expenseRows, date, categoryTypes);
       const totals = salesEntryTotals(entryRows, date, shiftExpenses);
       const remaining = Object.values(totals.remainingByShift).reduce((sum, value) => sum + value, 0) + totals.daySales;
-      entrySales.set(date, expenseTotal(expenseRows, date, categoryTypes) + remaining);
+      entrySales.set(date, expenseTotal(expenseRows, date, categoryTypes) + remaining + totals.payLater);
     });
     const dates = new Set([...legacySales.keys(), ...entrySales.keys()]);
     const rows = [...dates].sort().map(date => ({ date, totalSales: entrySales.has(date) ? entrySales.get(date) : legacySales.get(date) }));

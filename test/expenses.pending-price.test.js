@@ -21,7 +21,8 @@ function createPage() {
     formatDate: value => value,
     emptyRow: (columns, message) => `<tr><td colspan="${columns}">${message}</td></tr>`,
     isSuperUser: () => true,
-    canAccess: () => true
+    canAccess: () => true,
+    markUnsavedChangesSaved: () => {}
   });
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../public/js/expenses.js'), 'utf8'), context);
   const set = (name, value) => { context.testValue = value; vm.runInContext(`${name} = testValue;`, context); };
@@ -83,7 +84,7 @@ test('occasional quantity fields do not block loading daily expenses on November
       const { context, elements, set } = createPage();
       const date = '2026-11-02';
       elements.expDate = { value: date };
-      elements.occasionalQuantityBody = { innerHTML: '', querySelectorAll: () => [] };
+      elements.occasionalExpenseBody = { innerHTML: '', querySelectorAll: () => [] };
       set('allCategories', [{ id: 'cat-repair', name: 'Repair', typeId: 'type-a' }]);
       set('allQuantityCategories', [{ id: 'parts', categoryId: 'cat-repair', name: 'Parts', unit: 'Count', defaultQuantity: 2 }]);
       set('allExpenses', [
@@ -108,11 +109,12 @@ test('occasional quantity fields do not block loading daily expenses on November
       assert.equal(dailyFormLoaded, true);
       assert.equal(elements.btnSaveExpense.disabled, false);
       assert.equal(elements.expRemarks.readOnly, false);
-      assert.match(elements.occasionalQuantityBody.innerHTML, /data-occasional-expense-id="repair"/);
-      assert.match(elements.occasionalQuantityBody.innerHTML, new RegExp(`aria-label="Price per unit"[^>]*value="${savedPrice || 50}"`));
-      assert.match(elements.occasionalQuantityBody.innerHTML, /quantity-field-name[^]*<span>Item<\/span>[^]*Parts/);
-      assert.match(elements.occasionalQuantityBody.innerHTML, /quantity-field-amount[^]*<span>Quantity<\/span>[^]*occasional-tab-quantity/);
-      assert.match(elements.occasionalQuantityBody.innerHTML, /quantity-field-unit[^]*<span>Unit<\/span>[^]*Count/);
+      const occasionalHtml = elements.occasionalExpenseBody.innerHTML;
+      assert.match(occasionalHtml, /class="occasional-expense-row" data-occasional-expense-id="repair"/);
+      assert.match(occasionalHtml, new RegExp(`aria-label="Price per unit"[^>]*value="${savedPrice || 50}"`));
+      assert.match(occasionalHtml, /quantity-field-name[^]*<span>Item<\/span>[^]*Parts/);
+      assert.match(occasionalHtml, /quantity-field-amount[^]*<span>Quantity<\/span>[^]*occasional-tab-quantity/);
+      assert.match(occasionalHtml, /quantity-field-unit[^]*<span>Unit<\/span>[^]*Count/);
     }
   }
 });
@@ -193,7 +195,7 @@ test('ledger keeps types, categories and employee payments separate and ignores 
 
 test('on-spot string matches include priced receipts and payments in the existing category ledger', () => {
   const { context, set, elements } = createPage();
-  set('allCategories', [{ id: 'cat', name: 'Fresh Milk', typeId: 'type-a', openingBalance: 200, balanceUpdatedAt: '2026-01-01' }]);
+  set('allCategories', [{ id: 'cat', name: 'Fresh Milk', typeId: 'type-a', openingBalance: 200, balanceUpdatedAt: '2026-01-01', paymentPending: true }]);
   set('allExpenses', [
     milk('regular', '2026-02-01', 100, { category: 'Fresh Milk' }),
     milk('spot', '2026-02-02', 50, { category: ' fresh   MILK ', typeId: 'type-b', onSpot: true }),
@@ -245,6 +247,7 @@ test('links waiting to be saved reduce the receipt balance and never exceed it',
 
 test('category badges refresh in place and escape names', () => {
   const { context, slots, set } = createPage();
+  set('allCategories', [{ id: 'rice', name: 'Rice', typeId: 'type-a', paymentPending: true }]);
   set('allUnpaidQuantities', [{ id: 'r1', typeId: 'type-a', category: 'Rice', receivedDate: '2026-01-01', totalAmount: 250, paidAmount: 0 }]);
   set('allExpenses', []);
   set('allExpenseQuantities', []);
@@ -254,7 +257,11 @@ test('category badges refresh in place and escape names', () => {
   assert.match(slot.innerHTML, /INR 250.00 pending/);
   set('allUnpaidQuantities', []);
   context.refreshCategoryPendingBadges();
-  assert.match(slot.innerHTML, /INR 0.00 pending/);
+  assert.doesNotMatch(slot.innerHTML, /INR|advance/);
+  set('allUnpaidQuantities', [{ id: 'r2', typeId: 'type-a', category: 'Rice', receivedDate: '2026-01-01', totalAmount: 100, paidAmount: 0 }]);
+  set('allExpenses', [{ id: 'adv', typeId: 'type-a', category: 'Rice', date: '2026-01-02', amount: 160, approvalStatus: 'Approved' }]);
+  context.refreshCategoryPendingBadges();
+  assert.match(slot.innerHTML, /INR 60.00 advance/);
   assert.match(context.pendingSlotHtml('type-a', '<b>x</b>'), /&lt;b&gt;x&lt;\/b&gt;/);
 });
 
@@ -385,13 +392,13 @@ test('linked quantities use the same labeled layout and escape item names', () =
   assert.match(html, /quantity-field-unit[^]*Litre/);
 });
 
-test('daily and occasional quantity tables use category cards with horizontal headers', () => {
+test('daily quantities are inline and occasional quantities overlay their expense row without a separate tab', () => {
   const html = fs.readFileSync(path.join(__dirname, '../public/expenses.html'), 'utf8');
   const css = fs.readFileSync(path.join(__dirname, '../public/css/styles.css'), 'utf8');
-  assert.match(html, /<table class="[^"]*quantity-cards[^"]*" id="quantityInputsTable"/);
-  assert.match(html, /<table class="[^"]*quantity-cards[^"]*">[^]*?<tbody id="occasionalQuantityBody"/);
-  assert.match(css, /\.quantity-cards tbody tr,[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/);
-  assert.match(css, /\.quantity-cards tbody td\[data-label="Quantities"\]\s*\{[^}]*grid-column:\s*1\s*\/\s*-1/);
+  assert.match(html, /<table hidden aria-hidden="true"><tbody id="quantityInputsBody"/);
+  assert.match(css, /\.expense-inline-quantities\s*\{[^}]*flex:\s*0 0 100%/);
+  assert.doesNotMatch(html, /occasionalQuantityBody|occasionalQuantitiesPane/);
+  assert.match(css, /\.occasional-quantity-overlay\s*\{[^}]*position:\s*absolute/);
 });
 
 test('quantity fields use compact rows on desktop and reflow on narrow screens', () => {
@@ -411,13 +418,26 @@ test('expanded category and focused quantity have separate highlights', () => {
 test('occasional quantity save is beside the chooser and hidden when approved', () => {
   const { context, elements, set } = createPage();
   elements.expDate = { value: '2026-02-03' };
-  elements.occasionalQuantityBody = { innerHTML: '', querySelectorAll: () => [] };
   set('allCategories', [{ id: 'cat', typeId: 'type-a', name: 'Milk', handpickQuantities: true }]);
   const expense = milk('e1', '2026-02-03', 100, { mode: 'Occasional', approvalStatus: 'Pending' });
-  context.renderOccasionalQuantityInputs([expense], new Map([['type-a', 'Vendors']]), true);
-  assert.match(elements.occasionalQuantityBody.innerHTML, /quantity-toolbar[^]*Choose quantities[^]*title="Save quantities"[^]*saveOccasionalQuantities\('e1', this\)[^]*<\/div>/);
-  context.renderOccasionalQuantityInputs([{ ...expense, approvalStatus: 'Approved' }], new Map(), true);
-  assert.doesNotMatch(elements.occasionalQuantityBody.innerHTML, /title="Save quantities"/);
+  assert.match(context.occasionalQuantityHtml(expense, true, '2026-02-03').editor, /quantity-toolbar[^]*Choose quantities[^]*title="Save quantities"[^]*saveOccasionalQuantities\('e1', this\)[^]*<\/div>/);
+  assert.doesNotMatch(context.occasionalQuantityHtml({ ...expense, approvalStatus: 'Approved' }, true, '2026-02-03').editor, /title="Save quantities"/);
+});
+
+test('occasional rows show only an expand toggle, not a quantity summary; auto-save hides Save', () => {
+  const { context, elements, set } = createPage();
+  elements.expDate = { value: '2026-02-03' };
+  set('allCategories', [{ id: 'cat', typeId: 'type-a', name: 'Milk' }]);
+  set('allQuantityCategories', [{ id: 'q1', categoryId: 'cat', name: 'Milk', unit: 'Litre' }]);
+  const expense = milk('e1', '2026-02-03', 100, { mode: 'Occasional', approvalStatus: 'Pending' });
+  const { overview, editor } = context.occasionalQuantityHtml(expense, true, '2026-02-03');
+  assert.match(overview, /expense-quantity-overview[^]*quantity-section-toggle/);
+  assert.doesNotMatch(overview, /expense-quantity-preview/);
+  assert.match(editor, /^<div [^>]*class="quantity-section-cell occasional-quantity-overlay"[^>]* hidden>/);
+  assert.match(editor, /quantity-toolbar[^]*Quantities <span class="fw-normal">\(optional\)/);
+  assert.match(editor, /title="Save quantities"[^>]* hidden>/);
+  set('expenseAutoSaveEnabled', false);
+  assert.doesNotMatch(context.occasionalQuantityHtml(expense, true, '2026-02-03').editor, /title="Save quantities"[^>]* hidden>/);
 });
 
 test('quantity sections toggle independently and retain their state on rerender', () => {
@@ -450,30 +470,29 @@ test('quantity sections toggle independently and retain their state on rerender'
   assert.match(context.quantitySectionToggleHtml(key, 'Milk'), /aria-expanded="false"/);
 });
 
-test('occasional quantities start hidden with the toggle in the category row', () => {
+test('occasional quantities start hidden with the toggle and overlay inside the category cell', () => {
   const { context, elements, set } = createPage();
   elements.expDate = { value: '2026-02-03' };
-  elements.occasionalQuantityBody = { innerHTML: '', querySelectorAll: () => [] };
+  elements.occasionalExpenseBody = { innerHTML: '', querySelectorAll: () => [] };
   set('allCategories', [{ id: 'cat', typeId: 'type-a', name: 'Milk' }]);
   set('allQuantityCategories', [{ id: 'q1', categoryId: 'cat', name: 'Milk', unit: 'Litre', defaultQuantity: 3 }]);
-  const expense = milk('e1', '2026-02-03', 100, { mode: 'Occasional', approvalStatus: 'Pending' });
-  context.renderOccasionalQuantityInputs([expense], new Map(), true);
-  assert.match(elements.occasionalQuantityBody.innerHTML, /<td data-label="Category"[^]*quantity-section-toggle[^]*aria-expanded="false"[^]*<\/td><td[^]*quantity-section-cell [^"]*" hidden>[^]*occasional-tab-quantity[^]*value="3"/);
-  assert.match(elements.occasionalQuantityBody.innerHTML, /title="Save quantities"/);
+  set('allExpenses', [milk('e1', '2026-02-03', 100, { mode: 'Occasional', approvalStatus: 'Pending' })]);
+  context.approvalStatusBadge = value => value;
+  context.renderOccasionalExpenses();
+  const html = elements.occasionalExpenseBody.innerHTML;
+  assert.match(html, /<td data-label="Category"[^>]*>Milk[^]*quantity-section-toggle[^]*aria-expanded="false"[^]*occasional-quantity-overlay"[^>]* hidden>[^]*occasional-tab-quantity[^]*value="3"[^]*<\/div><\/td><td data-label="Type"/);
+  assert.match(html, /title="Save quantities"/);
 });
 
-test('daily quantity save uses the existing bulk save and queues behind an active save', async () => {
+test('common auto-save queues behind an active expense save', async () => {
   const { context } = createPage();
-  context.clearTimeout = () => {};
   let saves = 0;
   context.save = async () => { saves++; };
-  const button = { disabled: false };
-  await context.saveDailyQuantities(button);
-  assert.equal(saves, 1);
-  assert.equal(button.disabled, false);
-  vm.runInContext('autoSaveInFlight = true;', context);
   context.setAutoSaveStatus = () => {};
-  await context.saveDailyQuantities(button);
+  await context.runAutoSave();
+  assert.equal(saves, 1);
+  vm.runInContext('autoSaveInFlight = true;', context);
+  await context.runAutoSave();
   assert.equal(saves, 1);
   assert.equal(vm.runInContext('autoSavePending', context), true);
 });
@@ -593,6 +612,7 @@ test('report pending payments load only on demand and can be hidden again', asyn
 
 test('pending report shows only category pending amounts, excluding advances and details', () => {
   const { context, elements, set } = createPage();
+  set('allCategories', [{ id: 'milk', name: 'Milk', typeId: 'type-a', paymentPending: true }, { id: 'rice', name: 'Rice', typeId: 'type-a', paymentPending: true }]);
   set('allExpenses', [milk('e1', '2026-02-01', 200), milk('e2', '2026-02-01', 250, { category: 'Rice' })]);
   set('allExpenseQuantities', [quantity('e1', 10, 50), quantity('e2', 2, 100)]);
   context.renderCategoryBalances();
@@ -606,6 +626,7 @@ test('pending report shows only category pending amounts, excluding advances and
 
 test('category popup uses saved receipt payments and escapes category and quantity names', () => {
   const { context, elements, set } = createPage();
+  set('allCategories', [{ id: 'img', name: '<img>', typeId: 'type-a', paymentPending: true }]);
   set('allUnpaidQuantities', [{ id: 'r1', typeId: 'type-a', category: '<img>', receivedDate: '2026-01-01', totalAmount: 500, paidAmount: 100, items: [{ name: '<script>', amount: 10, unit: 'KG' }] }]);
   set('pendingUnpaidLinks', new Map([['draft', { receiptId: 'r1', amount: 150 }]]));
   set('allExpenses', [milk('paid', '2026-01-02', 100, { category: '<img>' })]);
@@ -624,7 +645,7 @@ test('category popup refreshes its datasets and reports loading failures', async
   context.api = async (method, endpoint) => ({
     '/expenses': [milk('e1', '2026-02-01', 200)],
     '/expenses/quantities': [quantity('e1', 10, 50)],
-    '/expenses/unpaid?includeSettled=1': [], '/categories': []
+    '/expenses/unpaid?includeSettled=1': [], '/categories': [{ id: 'milk', name: 'Milk', typeId: 'type-a', paymentPending: true }]
   })[endpoint];
   await context.openCategoryBalances();
   assert.equal(shown, 0);
@@ -642,6 +663,115 @@ test('category popup handles empty data', () => {
   assert.match(elements.categoryBalancesTotals.innerHTML, /Total pending: INR 0.00/);
 });
 
+test('occasional row shows payment pending, then quantities pending until quantities are saved', () => {
+  const { context, set } = createPage();
+  set('allCategories', [{ id: 'cat', name: 'Repair', typeId: 'type-a' }]);
+  set('allQuantityCategories', [{ id: 'parts', categoryId: 'cat', name: 'Parts', unit: 'Count' }]);
+  const expense = milk('e1', '2026-02-01', 0, { category: 'Repair', mode: 'Occasional' });
+  assert.match(context.occasionalRowStatusHtml(expense), /Payment pending/);
+  assert.match(context.occasionalRowStatusHtml({ ...expense, amount: 300 }), /Quantities pending/);
+  set('allExpenseQuantities', [quantity('e1', 2, 150)]);
+  assert.equal(context.occasionalRowStatusHtml({ ...expense, amount: 300 }), '');
+  assert.match(context.occasionalRowStatusHtml({ ...expense, amount: 250 }), /bg-danger[^>]*>Transaction pending/);
+  assert.match(context.occasionalRowStatusHtml({ ...expense, amount: 350 }), /badge-overshoot[^>]*>Transaction overshoot/);
+  set('allExpenseQuantities', [quantity('e1', 2, 150), quantity('e1', 1, 0, { sourceReceiptId: 'r1' })]);
+  assert.equal(context.occasionalRowStatusHtml({ ...expense, amount: 250 }), '', 'linked receivables are not compared');
+  set('allQuantityCategories', []);
+  set('allExpenseQuantities', []);
+  assert.equal(context.occasionalRowStatusHtml({ ...expense, amount: 300 }), '', 'no quantity fields configured');
+});
+
+test('daily row status follows the entered amount and quantities', () => {
+  const { context, set } = createPage();
+  set('allCategories', [{ id: 'cat', name: 'Milk', typeId: 'type-a', paymentPending: true }]);
+  const target = { innerHTML: '' };
+  const amountInput = { value: '200', dataset: { category: 'Milk', type: 'type-a', onspot: 'false' } };
+  const quantityInput = { value: '' };
+  const price = { value: '' };
+  const total = { value: '' };
+  const group = { hidden: false, querySelector: selector => ({
+    '.expense-quantity, input[readonly]': quantityInput, '.expense-quantity': quantityInput,
+    '.expense-quantity-price': price, '.expense-quantity-total': total
+  })[selector] || null };
+  const paymentRow = {
+    querySelector: selector => ({ '.expense-row-status': target, '.cat-amount': amountInput, '.configured-quantity-field': group })[selector] || null,
+    querySelectorAll: () => [group]
+  };
+  context.updateDailyRowStatus(paymentRow);
+  assert.match(target.innerHTML, /Quantities pending/);
+  quantityInput.value = '5';
+  context.updateDailyRowStatus(paymentRow);
+  assert.equal(target.innerHTML, '', 'unpriced quantities cannot be compared with the payment');
+  price.value = '30';
+  context.updateDailyRowStatus(paymentRow);
+  assert.match(target.innerHTML, /badge-overshoot[^>]*>Transaction overshoot/, 'paid 200 for goods worth 150');
+  price.value = '50';
+  context.updateDailyRowStatus(paymentRow);
+  assert.match(target.innerHTML, /bg-danger[^>]*>Transaction pending/, 'paid 200 for goods worth 250');
+  price.value = '40';
+  context.updateDailyRowStatus(paymentRow);
+  assert.equal(target.innerHTML, '', 'payment matches 5 x 40');
+  total.value = '150';
+  context.updateDailyRowStatus(paymentRow);
+  assert.match(target.innerHTML, /Transaction overshoot/, 'an entered total overrides quantity x price');
+  total.value = '';
+  amountInput.value = '';
+  context.updateDailyRowStatus(paymentRow);
+  assert.match(target.innerHTML, /Payment pending/);
+  set('allCategories', [{ id: 'cat', name: 'Milk', typeId: 'type-a' }]);
+  context.updateDailyRowStatus(paymentRow);
+  assert.equal(target.innerHTML, '', 'payment pending needs the category option');
+});
+
+test('payments that settle an earlier pending balance are not flagged, extra payment is an overshoot', () => {
+  const { context, set } = createPage();
+  set('allCategories', [{ id: 'cat', name: 'Milk', typeId: 'type-a', paymentPending: true, openingBalance: 100, balanceUpdatedAt: '2026-01-01' }]);
+  set('allQuantityCategories', [{ id: 'q1', categoryId: 'cat', name: 'Milk', unit: 'Litre' }]);
+  set('allExpenses', [milk('today', '2026-02-01', 100)]);
+  const target = { innerHTML: '' };
+  const amountInput = { value: '100', dataset: { id: 'today', category: 'Milk', type: 'type-a', onspot: 'false' } };
+  const quantityInput = { value: '' };
+  const price = { value: '' };
+  const group = { hidden: false, querySelector: selector => ({
+    '.expense-quantity, input[readonly]': quantityInput, '.expense-quantity': quantityInput, '.expense-quantity-price': price
+  })[selector] || null };
+  const paymentRow = {
+    querySelector: selector => ({ '.expense-row-status': target, '.cat-amount': amountInput, '.configured-quantity-field': group })[selector] || null,
+    querySelectorAll: () => [group]
+  };
+  context.updateDailyRowStatus(paymentRow);
+  assert.equal(target.innerHTML, '', 'paying off the earlier 100 pending needs no quantities and no flag');
+  amountInput.value = '150';
+  context.updateDailyRowStatus(paymentRow);
+  assert.match(target.innerHTML, /Transaction overshoot/);
+  amountInput.value = '60';
+  context.updateDailyRowStatus(paymentRow);
+  assert.match(target.innerHTML, /Transaction pending/);
+  quantityInput.value = '2';
+  price.value = '50';
+  amountInput.value = '200';
+  context.updateDailyRowStatus(paymentRow);
+  assert.equal(target.innerHTML, '', 'today\'s goods of 100 plus earlier 100 pending are fully paid');
+  amountInput.value = '100';
+  context.updateDailyRowStatus(paymentRow);
+  assert.equal(target.innerHTML, '', 'payment matching today\'s goods is not flagged even with earlier pending');
+  const occasional = milk('today', '2026-02-01', 100, { mode: 'Occasional' });
+  assert.equal(context.occasionalRowStatusHtml(occasional), '');
+  assert.match(context.occasionalRowStatusHtml({ ...occasional, amount: 130 }), /Transaction overshoot/);
+});
+
+test('categories without payment pending enabled show no pending badge or edit and are left out of the report', () => {
+  const { context, elements, set } = createPage();
+  set('allCategories', [{ id: 'milk', name: 'Milk', typeId: 'type-a', openingBalance: 500, balanceUpdatedAt: '2026-01-01' }]);
+  set('allExpenses', [milk('e1', '2026-02-01', 100)]);
+  assert.equal(context.categoryLedger('type-a', 'Milk').balance, 400);
+  assert.doesNotMatch(context.pendingSlotHtml('type-a', 'Milk'), /category-balance-edit|INR/);
+  context.renderCategoryBalances();
+  assert.match(elements.categoryBalancesBody.innerHTML, /No pending payments/);
+  set('allCategories', [{ id: 'milk', name: 'Milk', typeId: 'type-a', openingBalance: 500, balanceUpdatedAt: '2026-01-01', paymentPending: true }]);
+  assert.match(context.pendingSlotHtml('type-a', 'Milk'), /INR 400.00 pending/);
+});
+
 test('previous balance adds to goods received less payments and updates instead of accumulating', () => {
   const { context, set } = createPage();
   const category = { id: 'cat', name: 'Milk', typeId: 'type-a', openingBalance: 400, balanceUpdatedAt: '2026-01-01T10:00:00Z' };
@@ -657,7 +787,7 @@ test('previous balance adds to goods received less payments and updates instead 
 
 test('previous balance works before any priced goods exist and payments lower it', () => {
   const { context, set, elements } = createPage();
-  set('allCategories', [{ id: 'cat', name: 'Milk', typeId: 'type-a', openingBalance: 500, balanceUpdatedAt: '2026-01-01T10:00:00Z' }]);
+  set('allCategories', [{ id: 'cat', name: 'Milk', typeId: 'type-a', openingBalance: 500, balanceUpdatedAt: '2026-01-01T10:00:00Z', paymentPending: true }]);
   set('allExpenses', [milk('payment', '2026-02-01', 100)]);
   assert.equal(context.categoryLedger('type-a', 'Milk').balance, 400);
   context.renderCategoryBalances();
@@ -667,16 +797,17 @@ test('previous balance works before any priced goods exist and payments lower it
 
 test('unused configured categories still allow capturing a previous balance', () => {
   const { context, set, elements } = createPage();
-  set('allCategories', [{ id: 'cat', name: 'Milk', typeId: 'type-a' }]);
+  set('allCategories', [{ id: 'cat', name: 'Milk', typeId: 'type-a', paymentPending: true }]);
   context.renderCategoryBalances();
   assert.match(elements.categoryBalancesBody.innerHTML, /No pending payments/);
   assert.match(context.pendingSlotHtml('type-a', 'Milk'), /category-balance-edit/);
+  assert.doesNotMatch(context.pendingSlotHtml('type-a', 'Milk'), /pending<|INR 0.00/);
   assert.doesNotMatch(context.pendingSlotHtml('type-a', 'Milk'), />Previous balance</);
 });
 
 test('inline pending balance edit adjusts opening only and keeps quantity and payments intact', async () => {
   const { context, set } = createPage();
-  set('allCategories', [{ id: 'cat', name: 'Milk', typeId: 'type-a', openingBalance: 100, balanceUpdatedAt: '2026-01-01' }]);
+  set('allCategories', [{ id: 'cat', name: 'Milk', typeId: 'type-a', openingBalance: 100, balanceUpdatedAt: '2026-01-01', paymentPending: true }]);
   set('allExpenses', [milk('e1', '2026-02-01', 200)]);
   set('allExpenseQuantities', [quantity('e1', 10, 50)]);
   const input = { value: '600', checkValidity: () => true };
@@ -716,6 +847,7 @@ test('inline pending editor shows failures without discarding entered amount', a
 
 test('pending report respects dates, category and type filters', () => {
   const { context, elements, set } = createPage();
+  set('allCategories', [{ id: 'milk', name: 'Milk', typeId: 'type-a', paymentPending: true }]);
   set('allExpenses', [milk('old', '2026-01-01', 10), milk('current', '2026-02-01', 100), milk('later', '2026-03-01', 500)]);
   set('allExpenseQuantities', [quantity('old', 20, 50), quantity('current', 10, 50), quantity('later', 20, 50)]);
   elements.fDateFrom = { value: '2026-02-01' };

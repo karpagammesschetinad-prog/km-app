@@ -5,20 +5,20 @@ let occasionalData = null;
 let plChart = null;
 
 // Sub-column counts per collapsible group in the daily breakdown table.
-const COLUMN_GROUPS = { sales: 2, expenses: 4, salary: 3, salarySources: 3 };
+const COLUMN_GROUPS = { sales: 4, expenses: 4, salary: 3, salarySources: 3 };
 const BASE_COLUMN_COUNT = 8;
 const expandedColumnGroups = new Set();
 let activePLFormula = null;
 const PL_FORMULAS = {
   cashInHand: {
     title: 'Cash In Hand calculation',
-    formula: 'Previous day Cash In Hand + Cash Sales − Cash-enabled Expenses.',
+    formula: 'Previous day Cash In Hand + Cash Sales − Cash-enabled Expenses + Event cash received.',
     groups: ['sales', 'expenses'],
     columns: ['salesTotal', 'expensesTotal', 'market', 'cashInHand']
   },
   onlineBalance: {
     title: 'Online Balance calculation',
-    formula: 'Previous day Online Balance + Online Sales − Online Expenses.',
+    formula: 'Previous day Online Balance + Online Sales − Online Expenses + Event online received.',
     groups: ['sales', 'expenses'],
     columns: ['salesTotal', 'expensesTotal', 'onlineBalance']
   },
@@ -191,15 +191,15 @@ function renderSummary(totals) {
   const expenses = totals.dailyCashExpense + totals.dailyOnlineExpense + totals.occasionalExpense + totals.occasionalCashExpense;
   document.getElementById('summaryCards').innerHTML =
     card('Total Sales', formatCurrency(totals.sales), 'primary',
-      `Cash ${formatCurrency(totals.cashSales)} · Online ${formatCurrency(totals.onlineSales)}`) +
+      `Cash ${formatCurrency(totals.cashSales)} · Online ${formatCurrency(totals.onlineSales)} · Pay later ${formatCurrency(totals.payLaterSales || 0)} · Events ${formatCurrency(totals.eventSales || 0)}`) +
     card('Expenses', formatCurrency(expenses), 'warning',
       `Day / Sale ${formatCurrency(totals.dailyCashExpense)} · Day / Online ${formatCurrency(totals.dailyOnlineExpense)} · Occasional / Online ${formatCurrency(totals.occasionalExpense)} · Occasional / Cash ${formatCurrency(totals.occasionalCashExpense)}`) +
     card('Pending Salary', formatCurrency(totals.salaryPending), 'info',
       `Salary ${formatCurrency(totals.salaryGross)} − petta ${formatCurrency(totals.pettaTotal)} − received ${formatCurrency(totals.salaryPaid)} · Day Sale Cash ${formatCurrency(totals.salaryDaySaleCash)} · Cash In Hand ${formatCurrency(totals.salaryCashInHand)} · Online ${formatCurrency(totals.salaryOnline)}`) +
     card('Cash In Hand', formatCurrency(totals.cashInHand), totals.cashInHand >= 0 ? 'primary' : 'danger',
-      `Cash sales ${formatCurrency(totals.cashSales)} − cash expenses ${formatCurrency(totals.cashExpenses)} · Range balance`) +
+      `Cash sales ${formatCurrency(totals.cashSales)} + event cash ${formatCurrency(totals.eventCashReceived || 0)} − cash expenses ${formatCurrency(totals.cashExpenses)} · Range balance`) +
     card('Online Balance', formatCurrency(totals.onlineInHand), totals.onlineInHand >= 0 ? 'info' : 'danger',
-      `Online sales ${formatCurrency(totals.onlineSales)} − online expenses ${formatCurrency(totals.onlineExpenses)} · Range balance`) +
+      `Online sales ${formatCurrency(totals.onlineSales)} + event online ${formatCurrency(totals.eventOnlineReceived || 0)} − online expenses ${formatCurrency(totals.onlineExpenses)} · Range balance`) +
     card(totals.profitBalance >= 0 ? 'Profit Balance' : 'Profit Balance (Advance)', formatCurrency(totals.profitBalance), totals.profitBalance >= 0 ? 'success' : 'danger',
       `Operating profit ${formatCurrency(totals.profit)} · Paid from profit ${formatCurrency(totals.profitBalancePayments)}${totals.margin === null ? '' : ` · Margin ${totals.margin}%`}`);
 }
@@ -224,12 +224,14 @@ function renderChart(days) {
 
 function renderTable(days, totals) {
   const body = document.getElementById('plBody');
-  const rows = days.filter(day => day.sales || day.totalCost || day.profitBalancePayments);
+  const rows = days.filter(day => day.sales || day.totalCost || day.profitBalancePayments || day.eventCashReceived || day.eventOnlineReceived);
   body.innerHTML = rows.length ? rows.map(day => `<tr>
     <td data-label="Date" class="text-nowrap">${formatDate(day.date)}</td>
     <td data-label="Sales" data-formula-column="salesTotal" class="text-end fw-semibold">${formatCurrency(day.sales)}</td>
     <td data-label="Cash" class="text-end" data-col-group="sales">${formatCurrency(day.cashSales)}</td>
     <td data-label="Online" class="text-end" data-col-group="sales">${formatCurrency(day.onlineSales)}</td>
+    <td data-label="Pay Later" class="text-end" data-col-group="sales">${formatCurrency(day.payLaterSales || 0)}</td>
+    <td data-label="Event" class="text-end" data-col-group="sales">${formatCurrency(day.eventSales || 0)}</td>
     <td data-label="Expenses" class="text-end" data-formula-column="expensesTotal">${formatCurrency(day.dailyCashExpense + day.dailyOnlineExpense + day.occasionalExpense + day.occasionalCashExpense)}</td>
     <td data-label="Daily Cash Exp" class="text-end" data-col-group="expenses">${formatCurrency(day.dailyCashExpense)}</td>
     <td data-label="Day / Online" class="text-end" data-col-group="expenses">${formatCurrency(day.dailyOnlineExpense)}</td>
@@ -255,6 +257,8 @@ function renderTable(days, totals) {
     <td class="text-end" data-formula-column="salesTotal">${formatCurrency(totals.sales)}</td>
     <td class="text-end" data-col-group="sales">${formatCurrency(totals.cashSales)}</td>
     <td class="text-end" data-col-group="sales">${formatCurrency(totals.onlineSales)}</td>
+    <td class="text-end" data-col-group="sales">${formatCurrency(totals.payLaterSales || 0)}</td>
+    <td class="text-end" data-col-group="sales">${formatCurrency(totals.eventSales || 0)}</td>
     <td class="text-end" data-formula-column="expensesTotal">${formatCurrency(totals.dailyCashExpense + totals.dailyOnlineExpense + totals.occasionalExpense + totals.occasionalCashExpense)}</td>
     <td class="text-end" data-col-group="expenses">${formatCurrency(totals.dailyCashExpense)}</td>
     <td class="text-end" data-col-group="expenses">${formatCurrency(totals.dailyOnlineExpense)}</td>
@@ -409,9 +413,9 @@ function renderAnalytics(analytics) {
 
 function exportCsv() {
   if (!reportData) return showNotification('Run the report first.', 'warning');
-  const headers = ['Date', 'Sales', 'Cash Sales', 'Online Sales', 'Day / Sale', 'Day / Online', 'Occasional / Online', 'Occasional / Cash', 'Salary', 'Salary Received', 'Salary Paid from Day Sale Cash', 'Salary Paid from Cash In Hand', 'Salary Paid Online', 'Petta', 'Pending Salary', 'Market', 'Operating Cost', 'Cash In Hand', 'Online Balance', 'Operating Profit', 'Profit Balance'];
+  const headers = ['Date', 'Sales', 'Cash Sales', 'Online Sales', 'Pay Later Sales', 'Event Sales', 'Event Cash Received', 'Event Online Received', 'Day / Sale', 'Day / Online', 'Occasional / Online', 'Occasional / Cash', 'Salary', 'Salary Received', 'Salary Paid from Day Sale Cash', 'Salary Paid from Cash In Hand', 'Salary Paid Online', 'Petta', 'Pending Salary', 'Market', 'Operating Cost', 'Cash In Hand', 'Online Balance', 'Operating Profit', 'Profit Balance'];
   const lines = [headers.join(',')].concat(reportData.days.map(day => [
-    day.date, day.sales, day.cashSales, day.onlineSales, day.dailyCashExpense, day.dailyOnlineExpense, day.occasionalExpense, day.occasionalCashExpense,
+    day.date, day.sales, day.cashSales, day.onlineSales, day.payLaterSales || 0, day.eventSales || 0, day.eventCashReceived || 0, day.eventOnlineReceived || 0, day.dailyCashExpense, day.dailyOnlineExpense, day.occasionalExpense, day.occasionalCashExpense,
     day.salaryGross, day.salaryPaid, day.salaryDaySaleCash, day.salaryCashInHand, day.salaryOnline, day.pettaTotal, day.salaryPending, day.marketExpense, day.totalCost, day.cashInHand, day.onlineInHand, day.profit, day.profitBalance
   ].join(',')));
   const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });

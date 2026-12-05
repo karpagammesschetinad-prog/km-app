@@ -36,6 +36,7 @@ function createPage() {
     document: { getElementById: element, addEventListener: (name, handler) => { listeners[name] = handler; } },
     window: { confirm(message) { confirmations.push(message); return approve; } },
     requireLogin: async () => ({ role: 'superuser' }),
+    trackUnsavedChanges: () => {},
     showNotification: (message, type) => notifications.push({ message, type }),
     api: async (method, url, payload) => {
       requests.push({ method, url, payload: payload && JSON.parse(JSON.stringify(payload)) });

@@ -74,7 +74,7 @@ function calculateEmployeeDetailSalary({ employee, leaves = [], payments = [], p
     };
   }
   const changes = new Set([...pettaChanges, ...salaryChanges].map(change => key(change.date)));
-  let totalDays = 0, leaveDays = 0, holidayDays = 0, workedDays = 0, earnedSalary = 0, totalPaid = 0, totalBonus = 0;
+  let totalDays = 0, leaveDays = 0, holidayDays = 0, workedDays = 0, earnedSalary = 0, totalPaid = 0, totalBonus = 0, totalPetta = 0;
   let segment = { start: new Date(calculationStart), totalDays: 0, leaveDays: 0, workedDays: 0, earned: 0, paid: 0, opening };
   let balance = opening;
   const periods = [];
@@ -83,10 +83,13 @@ function calculateEmployeeDetailSalary({ employee, leaves = [], payments = [], p
     const worked = 1 - leave;
     const day = paymentDays.get(key(date)) || { paid: 0, bonus: 0 };
     const earned = worked * (rateOn(date) - pettaOn(date)) + day.bonus;
-    totalDays++; leaveDays += leave; workedDays += worked;
+    // Restaurant holidays are unpaid closures, not working days or employee leave.
     if (holidayOn(date)) holidayDays++;
-    earnedSalary += earned; totalPaid += day.paid; totalBonus += day.bonus;
-    segment.totalDays++; segment.leaveDays += leave; segment.workedDays += worked;
+    else {
+      totalDays++; leaveDays += leave; workedDays += worked;
+      segment.totalDays++; segment.leaveDays += leave; segment.workedDays += worked;
+    }
+    earnedSalary += earned; totalPaid += day.paid; totalBonus += day.bonus; totalPetta += worked * pettaOn(date);
     segment.earned += earned; segment.paid += day.paid;
     if (date.getTime() === end.getTime() || changes.has(key(next(date))) || day.paid > 0) {
       balance = segment.opening + segment.earned - segment.paid;
@@ -97,6 +100,7 @@ function calculateEmployeeDetailSalary({ employee, leaves = [], payments = [], p
   return {
     totalDays: totalDays.toFixed(1), leaveDays: leaveDays.toFixed(1), holidayDays: holidayDays.toFixed(1), workedDays: workedDays.toFixed(1), earnedSalary, totalBonus,
     totalPaid: employee.dailySalaryEnabled ? earnedSalary : totalPaid,
+    totalPetta,
     balance: employee.dailySalaryEnabled ? 0 : balance,
     currentPetta: pettaOn(end), currentPerDay: rateOn(end),
     periods: employee.dailySalaryEnabled ? periods.map(period => ({ ...period, paid: period.earned, opening: 0, closing: 0 })) : periods

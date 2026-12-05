@@ -49,7 +49,9 @@ const SHEETS = {
   RESTAURANT_HOLIDAYS: 'RestaurantHolidays',
   SALARY_PAYMENTS: 'SalaryPayments',
   PETTA_HISTORY: 'PettaHistory',
-  SALARY_HISTORY: 'SalaryHistory'
+  SALARY_HISTORY: 'SalaryHistory',
+  EVENT_ORDERS: 'EventOrders',
+  EVENT_PAYMENTS: 'EventPayments'
 };
 
 const HEADERS = {
@@ -63,8 +65,8 @@ const HEADERS = {
   PETTA_HISTORY:   ['ID', 'EmployeeID', 'EmployeeName', 'EffectiveDate', 'Amount', 'Remarks', 'CreatedBy', 'CreatedAt'],
   SALARY_HISTORY:  ['ID', 'EmployeeID', 'EmployeeName', 'EffectiveDate', 'Amount', 'Remarks', 'CreatedBy', 'CreatedAt'],
   SALARIES: ['ID', 'EmployeeID', 'EmployeeName', 'Month', 'Year', 'BaseSalary', 'Allowances', 'Deductions', 'NetSalary', 'PaymentDate', 'Status'],
-  EXPENSE_CATEGORIES: ['ID', 'Name', 'SortOrder', 'Status', 'CategoryTypeID', 'ExcludeDailyCashSales', 'OpeningBalance', 'BalanceUpdatedBy', 'BalanceUpdatedAt', 'HandpickQuantities'],
-  EXPENSE_CATEGORY_TYPES: ['ID', 'Name', 'SortOrder', 'Status', 'AccessMode', 'AllowedUserIDs', 'DisplayText', 'ExpenseWorkflow', 'CashEnabled'],
+  EXPENSE_CATEGORIES: ['ID', 'Name', 'SortOrder', 'Status', 'CategoryTypeID', 'ExcludeDailyCashSales', 'OpeningBalance', 'BalanceUpdatedBy', 'BalanceUpdatedAt', 'HandpickQuantities', 'PaymentPending'],
+  EXPENSE_CATEGORY_TYPES: ['ID', 'Name', 'SortOrder', 'Status', 'AccessMode', 'AllowedUserIDs', 'DisplayText', 'ExpenseWorkflow', 'CashEnabled', 'ExpensesPerRow'],
   EXPENSE_QUANTITY_CATEGORIES: ['ID', 'CategoryID', 'Name', 'Unit', 'SortOrder', 'Status', 'AutoConsume', 'DefaultQuantity'],
   EXPENSE_QUANTITIES: ['ID', 'ExpenseID', 'QuantityCategoryID', 'QuantityName', 'Unit', 'Amount', 'CreatedAt', 'UpdatedAt', 'SourceReceiptID', 'UnitPrice', 'TotalAmount'],
   QUANTITY_CONSUMPTIONS: ['ID', 'Date', 'QuantityCategoryID', 'QuantityName', 'Unit', 'UsedAmount', 'Remarks', 'CreatedBy', 'CreatedByName', 'CreatedAt', 'UpdatedBy', 'UpdatedByName', 'UpdatedAt'],
@@ -72,6 +74,8 @@ const HEADERS = {
   UNPAID_RECEIPT_ITEMS: ['ID', 'ReceiptID', 'QuantityCategoryID', 'QuantityName', 'Unit', 'Amount', 'CreatedAt', 'UpdatedAt'],
   RECEIPT_PAYMENTS: ['ID', 'ReceiptID', 'ExpenseID', 'Amount', 'CreatedAt', 'CreatedBy'],
   SETTINGS: ['Key', 'Value'],
+  EVENT_ORDERS: ['ID', 'CustomerName', 'Phone', 'EventDate', 'DeliveryTime', 'OrderAmount', 'Description', 'Status', 'BillImage', 'CreatedBy', 'CreatedAt', 'UpdatedBy', 'UpdatedAt'],
+  EVENT_PAYMENTS: ['ID', 'OrderID', 'PaymentDate', 'Amount', 'PaymentMode', 'Kind', 'Remarks', 'CreatedBy', 'CreatedAt'],
   USERS: ['ID', 'Username', 'DisplayName', 'Role', 'PasswordHash', 'Status', 'CreatedAt', 'Permissions']
 };
 

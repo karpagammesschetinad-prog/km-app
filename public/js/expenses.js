@@ -31,13 +31,14 @@ function quantitySectionToggleHtml(key, category) {
   return `<button type="button" class="quantity-section-toggle" data-quantity-section-key="${escapeHtml(key)}" data-quantity-category="${escapeHtml(category)}" aria-label="${expanded ? 'Hide' : 'Show'} quantities for ${escapeHtml(category)}" aria-expanded="${expanded}" aria-controls="${id}" onclick="toggleQuantitySection(this)"><span class="quantity-section-toggle-label">${expanded ? 'Hide' : 'Show'}</span><i class="bi bi-chevron-down" aria-hidden="true"></i></button>`;
 }
 
-function quantitySectionCellHtml(key, content, className = '') {
+function quantitySectionCellHtml(key, content, className = '', tag = 'td') {
   const id = `quantity-section-${encodeURIComponent(key)}`;
-  return `<td id="${id}" data-label="Quantities" class="quantity-section-cell ${className}"${expandedQuantitySections.has(key) ? '' : ' hidden'}>${content}</td>`;
+  return `<${tag} id="${id}" data-label="Quantities" class="quantity-section-cell ${className}"${expandedQuantitySections.has(key) ? '' : ' hidden'}>${content}</${tag}>`;
 }
 
 function toggleQuantitySection(button) {
-  const cell = button.closest('tr')?.querySelector('.quantity-section-cell');
+  const cell = button.closest('.expense-category-row')?.querySelector('.quantity-section-cell')
+    || button.closest('tr')?.querySelector('.quantity-section-cell');
   if (!cell) return;
   const expanded = cell.hidden;
   cell.hidden = !expanded;
@@ -48,8 +49,77 @@ function toggleQuantitySection(button) {
   else expandedQuantitySections.delete(button.dataset.quantitySectionKey);
 }
 
+function expandExpenseRowQuantities(event) {
+  const target = event.target;
+  if (target.closest?.('button, a, select, textarea, .expense-inline-quantities')) return;
+  const row = target.closest?.('.expense-category-row');
+  const toggle = row?.querySelector('.quantity-section-toggle[aria-expanded="false"]');
+  if (toggle) toggleQuantitySection(toggle);
+}
+
+function isMobileExpenseView() {
+  return !!globalThis.matchMedia?.('(max-width: 991.98px)').matches;
+}
+
+// Mobile rows and desktop two-per-row overlays close when the row loses selection.
+function collapsesOnLeave(row) {
+  return isMobileExpenseView() || !!row?.closest?.('.expense-columns-2');
+}
+
+// Quantity picker modal and Tamil keyboard are part of editing the row.
+function isQuantityEditingOverlay(element) {
+  return !!element?.closest?.('.modal, .tamil-keyboard-panel, .tamil-keyboard-toggle') || !!document.querySelector('.modal.show');
+}
+
+function collapseExpenseRowQuantities(row) {
+  const toggle = row?.querySelector('.quantity-section-toggle[aria-expanded="true"]');
+  if (toggle) toggleQuantitySection(toggle);
+}
+
+function collapseExpenseRowsOutside(target) {
+  if (isQuantityEditingOverlay(target)) return;
+  document.querySelectorAll('#categoryInputs .expense-category-row').forEach(row => {
+    if (!row.contains(target) && collapsesOnLeave(row)) collapseExpenseRowQuantities(row);
+  });
+  document.querySelectorAll('#occasionalExpenseBody .occasional-expense-row').forEach(row => {
+    if (!row.contains(target)) collapseExpenseRowQuantities(row);
+  });
+}
+
+function expandOccasionalRowQuantities(event) {
+  if (event.target.closest?.('button, a, input, select, textarea, .occasional-quantity-overlay')) return;
+  const toggle = event.target.closest?.('.occasional-expense-row')?.querySelector('.quantity-section-toggle[aria-expanded="false"]');
+  if (toggle) toggleQuantitySection(toggle);
+}
+
+function collapseExpenseRowOnFocusOut(event) {
+  const row = event.target.closest?.('.expense-category-row');
+  if (!row || !collapsesOnLeave(row)) return;
+  setTimeout(() => {
+    const active = document.activeElement;
+    // Taps on blank areas are handled by pointerdown; ignore app/window switches.
+    if (!active || active === document.body || !document.hasFocus()) return;
+    if (row.contains(active) || isQuantityEditingOverlay(active)) return;
+    collapseExpenseRowQuantities(row);
+  }, 0);
+}
+
 function handpickKey(category, expenseId = '', rowKey = '') {
   return JSON.stringify([getSelectedExpenseDate(), category.id, expenseId || rowKey]);
+}
+
+const EXPENSE_TAB_FIELDS = 'input:not([type="hidden"]):not([type="checkbox"]):not([disabled]):not([readonly]):not(.category-balance-value), select:not([disabled]), textarea:not([disabled]):not([readonly])';
+
+// Tab moves between entry fields only; icon buttons stay reachable by mouse/touch.
+function focusAdjacentExpenseField(event) {
+  if (event.key !== 'Tab' || event.altKey || event.ctrlKey || event.metaKey) return;
+  const fields = [...event.currentTarget.querySelectorAll(EXPENSE_TAB_FIELDS)].filter(field => field.getClientRects().length);
+  const index = fields.indexOf(event.target);
+  if (index === -1) return;
+  const next = fields[index + (event.shiftKey ? -1 : 1)];
+  if (!next) return;
+  event.preventDefault();
+  next.focus();
 }
 
 function selectedQuantityFields(category, key, saved) {
@@ -127,6 +197,83 @@ function pendingOccasionalPaymentBadge(expense) {
   return isPendingOccasionalPayment(expense) ? '<span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle ms-1">Payment pending</span>' : '';
 }
 
+function expenseRowStatusHtml({ paymentPending = false, quantitiesPending = false, transaction = '' }) {
+  if (paymentPending) return '<span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle ms-1 fw-normal">Payment pending</span>';
+  if (quantitiesPending) return '<span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle ms-1 fw-normal">Quantities pending</span>';
+  if (transaction === 'pending') return '<span class="badge bg-danger text-white ms-1 fw-normal" title="Payment is less than the quantity amount due">Transaction pending</span>';
+  if (transaction === 'overshoot') return '<span class="badge badge-overshoot ms-1 fw-normal" title="Payment is more than the quantity amount due">Transaction overshoot</span>';
+  return '';
+}
+
+// Goods value of captured quantities: 0 when none are captured, null when any has no price or total.
+function capturedGoodsValue(items) {
+  const captured = items.filter(item => Number(item.amount) > 0);
+  let value = 0;
+  for (const item of captured) {
+    if (item.totalAmount !== '' && item.totalAmount != null) value += Number(item.totalAmount);
+    else if (Number(item.unitPrice) > 0) value += Number(item.amount) * Number(item.unitPrice);
+    else return null;
+  }
+  return Math.round(value * 100) / 100;
+}
+
+// Pending-payment categories settle against the earlier pending balance; others compare payment with goods only.
+// Linked receivables carry their own value, so those rows are not compared.
+function transactionStatus({ payment, goods, captured, hasLinked, previous = 0, tracksPending = false }) {
+  if (payment <= 0 || hasLinked || goods === null) return '';
+  if (!captured && !(tracksPending && previous > 0.005)) return '';
+  // A payment that exactly covers this row's goods is complete, whatever is still pending from before.
+  if (captured && Math.abs(goods - payment) <= 0.005) return '';
+  const after = (tracksPending ? previous : 0) + goods - payment;
+  if (Math.abs(after) <= 0.005) return '';
+  return after < 0 ? 'overshoot' : 'pending';
+}
+
+function previousPendingBalance(typeId, category, onSpot, expenseId) {
+  const configured = balanceCategory(typeId, category, onSpot);
+  if (!configured?.paymentPending) return { tracksPending: false, previous: 0 };
+  return { tracksPending: true, previous: categoryLedger(typeId, category, false, null, expenseId || '')?.balance || 0 };
+}
+
+// Occasional rows use saved quantities, since unsaved defaults in the editor are not captured yet.
+function occasionalRowStatusHtml(expense) {
+  const category = allCategories.find(item => item.id && item.typeId === expense.typeId && item.name === expense.category);
+  const hasDefinitions = !!category && allQuantityCategories.some(item => item.categoryId === category.id);
+  const captured = allExpenseQuantities.some(item => item.expenseId === expense.id && Number(item.amount) > 0);
+  const own = allExpenseQuantities.filter(item => item.expenseId === expense.id && !item.sourceReceiptId);
+  const hasLinked = allExpenseQuantities.some(item => item.expenseId === expense.id && item.sourceReceiptId);
+  const payment = Number(expense.amount) || 0;
+  const { tracksPending, previous } = previousPendingBalance(expense.typeId, expense.category, false, expense.id);
+  return expenseRowStatusHtml({
+    paymentPending: isPendingOccasionalPayment(expense),
+    quantitiesPending: payment > 0 && hasDefinitions && !captured && !(tracksPending && previous > 0.005),
+    transaction: transactionStatus({ payment, goods: capturedGoodsValue(own), captured, hasLinked, previous, tracksPending })
+  });
+}
+
+// Daily rows reflect the form as entered, because the next save stores exactly these values.
+function updateDailyRowStatus(paymentRow) {
+  const target = paymentRow?.querySelector?.('.expense-row-status');
+  if (!target) return;
+  const amountInput = paymentRow.querySelector('.cat-amount');
+  const amount = parseFloat(amountInput?.value) || 0;
+  const captured = [...paymentRow.querySelectorAll('.quantity-price-group, .quantity-linked')]
+    .some(group => !group.hidden && (parseFloat(group.querySelector('.expense-quantity, input[readonly]')?.value) || 0) > 0);
+  const onSpot = amountInput?.dataset.onspot === 'true';
+  const name = onSpot ? paymentRow.querySelector('.onspot-name')?.value : amountInput?.dataset.category;
+  const goods = capturedGoodsValue([...paymentRow.querySelectorAll('.quantity-price-group')].filter(group => !group.hidden).map(group => ({
+    amount: group.querySelector('.expense-quantity')?.value,
+    unitPrice: group.querySelector('.expense-quantity-price')?.value,
+    totalAmount: group.querySelector('.expense-quantity-total')?.value
+  })));
+  const { tracksPending, previous } = previousPendingBalance(amountInput?.dataset.type, name, onSpot, amountInput?.dataset.id);
+  target.innerHTML = expenseRowStatusHtml({
+    paymentPending: amount <= 0 && captured && tracksPending,
+    quantitiesPending: amount > 0 && !!paymentRow.querySelector('.configured-quantity-field') && !captured && !(tracksPending && previous > 0.005),
+    transaction: transactionStatus({ payment: amount, goods, captured, hasLinked: !!paymentRow.querySelector('.quantity-linked'), previous, tracksPending })
+  });
+}
+
 function isProfitBalanceWorkflow(value) {
   const workflow = normalizeWorkflow(value);
   return workflow === 'Daily Online' || workflow === 'Occasional' || workflow === 'Occasional Cash';
@@ -181,7 +328,7 @@ function getCategoryLedgerIndex() {
 
 // An expense is either an on-the-spot payment for goods received or a payment toward earlier goods, so its amount never sets a unit price.
 // Balance = goods received at the entered unit prices (plus unpaid receipts) minus payments, kept from the category's first priced entry.
-function categoryLedger(typeId, category, includeDraftLinks = true, reportFilter = null) {
+function categoryLedger(typeId, category, includeDraftLinks = true, reportFilter = null, excludeExpenseId = '') {
   const target = balanceCategory(typeId, category, true);
   typeId = target?.typeId || typeId;
   const name = categoryBalanceName(target?.name || category);
@@ -189,14 +336,14 @@ function categoryLedger(typeId, category, includeDraftLinks = true, reportFilter
   const index = getCategoryLedgerIndex();
   const identityKey = JSON.stringify([typeId || '', name]);
   const draftsKey = includeDraftLinks ? JSON.stringify([...pendingUnpaidLinks.values()].map(link => [link.receiptId, link.amount])) : '';
-  const cacheKey = JSON.stringify([identityKey, reportFilter?.to || '', draftsKey, includeDraftLinks]);
+  const cacheKey = JSON.stringify([identityKey, reportFilter?.to || '', draftsKey, includeDraftLinks, excludeExpenseId]);
   if (index.balances.has(cacheKey)) return index.balances.get(cacheKey);
   const configured = target || balanceCategory(typeId, category);
   const opening = parseFloat(configured?.openingBalance) || 0;
   // Pending is a closing balance: earlier dues and payments carry into the report period.
   const throughEnd = date => !!date && (!reportFilter?.to || date <= reportFilter.to);
   const receipts = (index.receipts.get(identityKey) || []).filter(item => throughEnd(item.receivedDate));
-  const matchingExpenses = (index.expenses.get(identityKey) || []).filter(expense => throughEnd(expense.date));
+  const matchingExpenses = (index.expenses.get(identityKey) || []).filter(expense => throughEnd(expense.date) && expense.id !== excludeExpenseId);
   const expensesById = index.expensesById;
   const paymentThroughEnd = payment => {
     const date = expensesById.get(payment.expenseId)?.date || payment.paymentDate || String(payment.createdAt || '').slice(0, 10);
@@ -361,6 +508,7 @@ function renderCategoryBalances() {
   [...allCategories.map(item => ({ ...item, category: item.name })), ...allExpenses.filter(item => !item.employeeId), ...allUnpaidQuantities].forEach(item => {
     const identity = categoryBalanceIdentity(item);
     if (!identity.category) return;
+    if (!balanceCategory(identity.typeId, identity.category, true)?.paymentPending) return;
     if (selectedCats.length && !selectedCats.some(name => categoryBalanceName(name) === categoryBalanceName(identity.category))) return;
     if (selectedTypes.length && !selectedTypes.includes(identity.typeId)) return;
     const occasional = isOccasionalWorkflow(types.get(identity.typeId)?.workflow);
@@ -413,11 +561,18 @@ function pendingSlotHtml(typeId, category) {
 
 function inlineCategoryBalanceHtml(typeId, category) {
   const configured = balanceCategory(typeId, category, true);
+  if (!configured?.paymentPending) return '';
   const ledger = categoryLedger(typeId, category, false);
   const balance = ledger?.balance || 0;
-  const text = balanceText(balance) || `${formatCurrency(0)} pending`;
+  const text = balanceText(balance);
+  const canEdit = configured && canAccess('expenses', 'add');
+  if (!text) {
+    return canEdit
+      ? `<button type="button" class="btn btn-link btn-sm p-0 ms-2 text-muted category-balance-edit" title="Add pending balance" aria-label="Add pending balance for ${escapeHtml(category)}"><i class="bi bi-pencil-square" aria-hidden="true"></i></button>`
+      : '';
+  }
   const tone = balance < 0 ? 'text-info border-info-subtle bg-info-subtle' : 'text-warning-emphasis border-warning-subtle bg-warning-subtle';
-  return configured && canAccess('expenses', 'add')
+  return canEdit
     ? `<button type="button" class="badge border ms-2 ${tone} category-balance-edit" title="Click to edit pending balance" aria-label="Edit pending balance for ${escapeHtml(category)}">${escapeHtml(text)}</button>`
     : `<span class="badge border ms-2 ${tone}">${escapeHtml(text)}</span>`;
 }
@@ -508,7 +663,30 @@ function updateQuantityValue(group, changedInput = null) {
   if (target) target.textContent = quantity > 0 && price > 0 ? `= ${formatCurrency(quantity * price)}` : '';
 }
 
+function updateInlineQuantitySummary(row) {
+  const target = row.closest?.('.expense-category-row')?.querySelector('.expense-quantity-preview');
+  if (!target) return;
+  const items = [...row.querySelectorAll('.quantity-price-group, .quantity-linked')].filter(group => !group.hidden).map(group => {
+    const quantity = group.querySelector('.expense-quantity, input[readonly]');
+    const amount = parseFloat(quantity?.value) || 0;
+    if (amount <= 0) return '';
+    const name = group.querySelector('.expense-quantity-name')?.value.trim()
+      || quantity?.dataset?.name || group.querySelector('.quantity-item-name')?.textContent || '';
+    const unit = group.querySelector('.expense-quantity-unit')?.value
+      || quantity?.dataset?.unit || group.querySelector('.quantity-unit')?.textContent || '';
+    const price = parseFloat(group.querySelector('.expense-quantity-price')?.value) || 0;
+    const enteredTotal = group.querySelector('.expense-quantity-total')?.value;
+    const total = enteredTotal !== undefined && enteredTotal !== '' ? Number(enteredTotal) : amount * price;
+    const priceDetail = price > 0 ? ` @ ${formatCurrency(price)}/${unit}` : '';
+    const totalDetail = Number.isFinite(total) && total > 0 ? ` = ${formatCurrency(total)}` : '';
+    return `${name}: ${amount} ${unit}${priceDetail}${totalDetail}`.trim();
+  }).filter(Boolean);
+  target.textContent = items.join(' · ') || 'Add quantities';
+}
+
 function updateQuantityRowSummary(row) {
+  updateInlineQuantitySummary(row);
+  updateDailyRowStatus(row.closest?.('.expense-category-row'));
   const target = row.querySelector('.quantity-row-summary');
   if (!target) return;
   const value = [...row.querySelectorAll('.quantity-price-group')].reduce((sum, group) => {
@@ -632,6 +810,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   document.getElementById('btnSaveExpense').addEventListener('click', save);
   const saveButton = document.getElementById('btnSaveExpense');
+  trackUnsavedChanges([dailyExpenseForm(), document.getElementById('occasionalExpenseBody')], { onSave: saveExpensesBeforeLeaving });
   await configReady;
   expenseAutoSaveEnabled = autoSaveEnabled;
   if (saveButton) saveButton.style.display = expenseAutoSaveEnabled ? 'none' : '';
@@ -639,6 +818,11 @@ document.addEventListener('DOMContentLoaded', async () => {
   document.getElementById('expRemarks').addEventListener('blur', () => {
     if (expenseAutoSaveEnabled) scheduleAutoSave();
   });
+  document.getElementById('categoryInputs').addEventListener('click', expandExpenseRowQuantities);
+  document.getElementById('categoryInputs').addEventListener('focusin', expandExpenseRowQuantities);
+  document.getElementById('categoryInputs').addEventListener('focusout', collapseExpenseRowOnFocusOut);
+  document.getElementById('categoryInputs').addEventListener('keydown', focusAdjacentExpenseField);
+  document.addEventListener('pointerdown', event => collapseExpenseRowsOutside(event.target));
   document.getElementById('categoryInputs').addEventListener('focusout', event => {
     const target = event.target;
     if (!(target instanceof HTMLElement)) return;
@@ -646,16 +830,16 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (isIncompleteOnSpotRow(target.closest('.onspot-row'))) return;
       if (expenseAutoSaveEnabled) scheduleAutoSave();
     }
+    if (target.closest('.expense-quantity-cell') && expenseAutoSaveEnabled) scheduleAutoSave();
   });
   document.getElementById('categoryInputs').addEventListener('input', event => {
     if (!(event.target instanceof HTMLElement)) return;
     if (event.target.matches('.onspot-name')) scheduleQuantityInputsRender(event.target);
+    updateDailyRowStatus(event.target.closest('.expense-category-row'));
   });
-  document.getElementById('expenseQuantitiesTab')?.addEventListener('shown.bs.tab', flushQuantityInputsRender);
-  document.getElementById('expenseQuantitiesPane').addEventListener('focusout', () => {
-    if (expenseAutoSaveEnabled) scheduleAutoSave();
-  });
-  ['quantityInputsBody', 'occasionalQuantityBody'].forEach(id => {
+  document.getElementById('occasionalExpenseBody')?.addEventListener('focusout', leaveOccasionalRow);
+  document.getElementById('occasionalExpenseBody')?.addEventListener('click', expandOccasionalRowQuantities);
+  ['categoryInputs', 'occasionalExpenseBody'].forEach(id => {
     document.getElementById(id)?.addEventListener('input', event => {
       const group = event.target.closest?.('.quantity-price-group');
       if (event.target.matches?.('.expense-quantity-name, .expense-quantity-unit')) prefillOnSpotUnitPrice(group);
@@ -781,14 +965,23 @@ function populateOccasionalCategories() {
 async function saveOccasionalExpense() {
   const form = document.getElementById('occasionalExpenseForm');
   if (!form.checkValidity()) { form.reportValidity(); return; }
+  const typeId = document.getElementById('occasionalExpenseType').value;
+  const categoryName = document.getElementById('occasionalExpenseCategory').value;
+  const amount = parseFloat(document.getElementById('occasionalExpenseAmount').value);
+  const editing = editingOccasionalExpenseId ? allExpenses.find(expense => expense.id === editingOccasionalExpenseId) : null;
+  const alreadyPending = editing && Number(editing.amount) === 0;
+  if (amount === 0 && !alreadyPending && !balanceCategory(typeId, categoryName)?.paymentPending) {
+    showNotification('Payment pending is not enabled for this category. Enter the amount paid.', 'warning');
+    return;
+  }
   const button = document.getElementById('btnSaveOccasionalExpense');
   button.disabled = true;
   try {
     const payload = {
       date: document.getElementById('occasionalExpenseDate').value,
-      typeId: document.getElementById('occasionalExpenseType').value,
-      category: document.getElementById('occasionalExpenseCategory').value,
-      amount: parseFloat(document.getElementById('occasionalExpenseAmount').value),
+      typeId,
+      category: categoryName,
+      amount,
       remarks: document.getElementById('occasionalExpenseRemarks').value.trim()
     };
     await api(editingOccasionalExpenseId ? 'PUT' : 'POST', editingOccasionalExpenseId ? `/expenses/occasional/${editingOccasionalExpenseId}` : '/expenses/occasional', payload);
@@ -808,7 +1001,9 @@ function isIncompleteOnSpotRow(row) {
   if (!row) return false;
   const name = row.querySelector('.onspot-name')?.value.trim() || '';
   const amount = parseFloat(row.querySelector('.cat-amount')?.value);
-  return !name || !(amount > 0);
+  const hasQuantities = [...row.querySelectorAll('.expense-quantity')].some(input =>
+    !input.closest('.configured-quantity-field')?.hidden && parseFloat(input.value) > 0);
+  return !name || (!(amount > 0) && !hasQuantities);
 }
 
 // Rows still being typed are not persisted yet, so they must survive the form rebuild after a save.
@@ -840,7 +1035,7 @@ function restoreFormUiState(state) {
     if (!actions) return;
     const row = document.createElement('div');
     row.className = 'expense-category-row onspot-row d-flex align-items-center gap-3 py-2';
-    row.innerHTML = '<input type="text" class="form-control onspot-name flex-grow-1" data-type="' + item.type + '" placeholder="On-spot category" value="' + escapeHtml(item.name) + '">' +
+    row.innerHTML = '<input type="text" class="form-control onspot-name flex-grow-1" data-type="' + item.type + '" placeholder="On-spot category" value="' + escapeHtml(item.name) + '"><span class="expense-row-status"></span>' +
       '<div class="input-group expense-amount-input"><span class="input-group-text fw-semibold">&#8377;</span><input type="number" class="form-control cat-amount" data-category="" data-type="' + item.type + '" data-onspot="true" min="0" step="0.01" placeholder="0" value="' + escapeHtml(item.amount) + '" oninput="updateTotal()"></div>';
     actions.parentNode.insertBefore(row, actions);
   });
@@ -851,6 +1046,28 @@ function scheduleAutoSave() {
   if (!expenseAutoSaveEnabled) return;
   clearTimeout(autoSaveTimer);
   autoSaveTimer = setTimeout(runAutoSave, 180);
+}
+
+async function saveExpensesBeforeLeaving() {
+  clearTimeout(autoSaveTimer);
+  while (autoSaveInFlight) await new Promise(resolve => setTimeout(resolve, 100));
+  // Occasional rows first: the daily save rebuilds the whole page, occasional rows included.
+  for (const row of document.querySelectorAll('#occasionalExpenseBody tr[data-occasional-expense-id]')) {
+    if (row.querySelector('.unsaved-change')) await saveOccasionalQuantities(row.dataset.occasionalExpenseId, null, { auto: true });
+  }
+  if (dailyExpenseForm()?.querySelector('.unsaved-change')) await save();
+}
+
+function dailyExpenseForm() {
+  return document.getElementById('expRemarks')?.closest?.('.card-panel-body') || null;
+}
+
+async function switchExpenseDate(date) {
+  if (!(await confirmUnsavedChanges())) return false;
+  clearTimeout(autoSaveTimer);
+  document.getElementById('expDate').value = date;
+  loadDateIntoForm(date);
+  return true;
 }
 
 function setAutoSaveStatus(text, tone = 'muted', icon = 'bi-cloud-check') {
@@ -876,28 +1093,6 @@ async function runAutoSave() {
     if (autoSavePending) {
       autoSavePending = false;
       scheduleAutoSave();
-    }
-  }
-}
-
-async function saveDailyQuantities(button) {
-  clearTimeout(autoSaveTimer);
-  if (autoSaveInFlight) {
-    autoSavePending = true;
-    setAutoSaveStatus('Saving changes…', 'primary', 'bi-cloud-upload');
-    return;
-  }
-  autoSaveInFlight = true;
-  button.disabled = true;
-  try {
-    // Daily expenses are saved together by the existing bulk endpoint.
-    await save();
-  } finally {
-    button.disabled = false;
-    autoSaveInFlight = false;
-    if (autoSavePending) {
-      autoSavePending = false;
-      if (expenseAutoSaveEnabled) scheduleAutoSave();
     }
   }
 }
@@ -929,62 +1124,66 @@ function renderOccasionalExpenses() {
   if (occasionalTotalEl) occasionalTotalEl.textContent = formatCurrency(occasionalTotal);
   const canEdit = canAccess('expenses', 'add');
   renderPendingOccasionalExpenses(typeNames, canEdit);
-  body.innerHTML = entries.length ? entries.map(expense => `<tr>
-    <td data-label="Date">${formatDate(expense.date)}</td><td data-label="Category" class="fw-semibold">${escapeHtml(expense.category)}${pendingSlotHtml(expense.typeId, expense.category)}</td><td data-label="Type">${escapeHtml(typeNames.get(expense.typeId) || 'Unknown')}</td><td data-label="Remarks" class="text-muted">${escapeHtml(expense.description || '—')}</td><td data-label="Amount" class="text-end fw-semibold">${formatCurrency(expense.amount)}</td><td data-label="Status">${approvalStatusBadge(expense.approvalStatus)}${pendingOccasionalPaymentBadge(expense)}${expense.approvedBy ? `<div class="text-muted" style="font-size:.75rem">approved by ${escapeHtml(expense.approvedBy)}${expense.approvedAt ? ` · ${formatDate(expense.approvedAt)}` : ''}</div>` : ''}</td><td data-label="Actions" class="text-center">${canEdit && expense.approvalStatus !== 'Approved' && expense.approvalStatus !== 'AutoApproved' ? `<button type="button" class="btn btn-sm btn-outline-secondary btn-action me-1" title="Edit occasional / online expense" onclick="editOccasionalExpense('${expense.id}')"><i class="bi bi-pencil"></i></button><button type="button" class="btn btn-sm btn-outline-danger btn-action" title="Delete occasional / online expense" onclick="deleteOccasionalExpense('${expense.id}')"><i class="bi bi-trash"></i></button>` : ''}</td>
-  </tr>`).join('') : emptyRow(7, 'No occasional / online expenses recorded for this date.');
-  renderOccasionalQuantityInputs(entries, typeNames, canEdit);
+  body.innerHTML = entries.length ? entries.map(expense => {
+    const quantities = occasionalQuantityHtml(expense, canEdit, selectedDate);
+    return `<tr class="occasional-expense-row" data-occasional-expense-id="${expense.id}" data-picker-key="${escapeHtml(quantities.pickerKey)}" data-picker-category="${escapeHtml(expense.category)}" data-expense-amount="${parseFloat(expense.amount) || 0}">
+    <td data-label="Date">${formatDate(expense.date)}</td><td data-label="Category" class="fw-semibold">${escapeHtml(expense.category)}${pendingSlotHtml(expense.typeId, expense.category)}<span class="expense-row-status">${occasionalRowStatusHtml(expense)}</span>${quantities.overview}${quantities.editor}</td><td data-label="Type">${escapeHtml(typeNames.get(expense.typeId) || 'Unknown')}</td><td data-label="Remarks" class="text-muted">${escapeHtml(expense.description || '—')}</td><td data-label="Amount" class="text-end fw-semibold">${formatCurrency(expense.amount)}</td><td data-label="Status">${approvalStatusBadge(expense.approvalStatus)}${expense.approvedBy ? `<div class="text-muted" style="font-size:.75rem">approved by ${escapeHtml(expense.approvedBy)}${expense.approvedAt ? ` · ${formatDate(expense.approvedAt)}` : ''}</div>` : ''}</td><td data-label="Actions" class="text-center">${canEdit && expense.approvalStatus !== 'Approved' && expense.approvalStatus !== 'AutoApproved' ? `<button type="button" class="btn btn-sm btn-outline-secondary btn-action me-1" title="Edit occasional / online expense" onclick="editOccasionalExpense('${expense.id}')"><i class="bi bi-pencil"></i></button><button type="button" class="btn btn-sm btn-outline-danger btn-action" title="Delete occasional / online expense" onclick="deleteOccasionalExpense('${expense.id}')"><i class="bi bi-trash"></i></button>` : ''}</td>
+  </tr>`;
+  }).join('') : emptyRow(7, 'No occasional / online expenses recorded for this date.');
+  refreshQuantityValues(body);
   renderReceiptsOnDate(document.getElementById('receiptsOnDateOccasional'), selectedDate, true);
   refreshCategoryPendingBadges();
 }
 
-function renderOccasionalQuantityInputs(entries, typeNames, canEdit) {
-  const body = document.getElementById('occasionalQuantityBody');
-  if (!body) return;
-  const selectedDate = getSelectedExpenseDate();
-  body.innerHTML = entries.length ? entries.map(expense => {
-    const category = allCategories.find(item => item.id && item.typeId === expense.typeId && item.name === expense.category);
-    const definitions = category ? allQuantityCategories.filter(item => item.categoryId === category.id) : [];
-    const saved = allExpenseQuantities.filter(item => item.expenseId === expense.id);
-    const pickerKey = category ? handpickKey(category, expense.id) : '';
-    const selected = selectedQuantityFields(category, pickerKey, saved);
-    const readOnly = !canEdit || expense.approvalStatus === 'Approved' || expense.approvalStatus === 'AutoApproved';
-    const fields = definitions.length ? definitions.map(quantity => {
-      const savedQuantity = saved.find(item => item.quantityCategoryId === quantity.id);
-      const amount = savedQuantity?.amount ?? (quantity.defaultQuantity ?? '');
-      const unitPrice = savedQuantity?.unitPrice || previousUnitPrice({
-        quantityCategoryId: quantity.id, name: quantity.name, unit: quantity.unit,
-        typeId: expense.typeId, category: expense.category, date: selectedDate, excludeExpenseId: expense.id
-      });
-      const totalAmount = savedQuantity?.totalAmount ?? '';
-      return `<div class="quantity-price-group configured-quantity-field"${selected && !selected.has(quantity.id) ? ' hidden' : ''}><div class="quantity-field quantity-field-name"><span>Item</span><div class="quantity-item-name">${escapeHtml(quantity.name)}</div></div><label class="quantity-field quantity-field-amount"><span>Quantity</span><input type="number" class="form-control form-control-sm occasional-tab-quantity" data-quantity-category-id="${quantity.id}" data-name="${escapeHtml(quantity.name)}" data-unit="${quantity.unit}" min="0" step="0.01" value="${amount}"${readOnly ? ' readonly disabled' : ''}></label><div class="quantity-field quantity-field-unit"><span>Unit</span><div class="quantity-unit">${escapeHtml(quantity.unit)}</div></div>${quantityPriceInputHtml(unitPrice, readOnly, totalAmount)}</div>`;
-    }).join('') : '';
-    const custom = saved.filter(quantity => !definitions.some(item => item.id === quantity.quantityCategoryId) && !quantity.sourceReceiptId);
-    const linked = saved.filter(quantity => quantity.sourceReceiptId);
-    const customFields = `<div class="occasional-onspot-quantity-fields">${custom.map(quantity => onSpotQuantityInput(quantity, 'occasional-onspot-quantity', { typeId: expense.typeId, category: expense.category, date: selectedDate, excludeExpenseId: expense.id })).join('')}</div>`;
-    const linkedByReceipt = new Map();
-    linked.forEach(quantity => {
-      if (!linkedByReceipt.has(quantity.sourceReceiptId)) linkedByReceipt.set(quantity.sourceReceiptId, []);
-      linkedByReceipt.get(quantity.sourceReceiptId).push(quantity);
+// Same summary + overlay editor as daily expense rows, rendered inside the occasional expense row.
+function occasionalQuantityHtml(expense, canEdit, selectedDate) {
+  const category = allCategories.find(item => item.id && item.typeId === expense.typeId && item.name === expense.category);
+  const definitions = category ? allQuantityCategories.filter(item => item.categoryId === category.id) : [];
+  const saved = allExpenseQuantities.filter(item => item.expenseId === expense.id);
+  const pickerKey = category ? handpickKey(category, expense.id) : '';
+  const selected = selectedQuantityFields(category, pickerKey, saved);
+  const readOnly = !canEdit || expense.approvalStatus === 'Approved' || expense.approvalStatus === 'AutoApproved';
+  const fields = definitions.map(quantity => {
+    const savedQuantity = saved.find(item => item.quantityCategoryId === quantity.id);
+    const amount = savedQuantity?.amount ?? (quantity.defaultQuantity ?? '');
+    const unitPrice = savedQuantity?.unitPrice || previousUnitPrice({
+      quantityCategoryId: quantity.id, name: quantity.name, unit: quantity.unit,
+      typeId: expense.typeId, category: expense.category, date: selectedDate, excludeExpenseId: expense.id
     });
-    const linkedFields = [...linkedByReceipt.entries()].map(([receiptId, group]) => {
-      const unlinkBtn = !readOnly ? `<button type="button" class="btn btn-sm btn-outline-danger ms-2" title="Unlink from receivable" onclick="unlinkExpenseFromReceipt('${escapeHtml(expense.id)}', '${escapeHtml(receiptId)}')"><i class="bi bi-x-circle me-1"></i>Unlink</button>` : '';
-      const items = group.map(linkedQuantityInputHtml).join('');
-      return `<div class="d-flex align-items-center mt-2 mb-1 text-muted small"><i class="bi bi-link-45deg me-1"></i>Linked from receivable${unlinkBtn}</div>${items}`;
-    }).join('');
-    const addButton = readOnly ? '' : '<button type="button" class="btn btn-sm btn-outline-primary" onclick="addOccasionalOnSpotQuantity(this)"><i class="bi bi-plus-lg me-1"></i>Add Quantity</button>';
-    const action = !readOnly ? `<button type="button" class="btn btn-sm btn-primary" title="Save quantities" onclick="saveOccasionalQuantities('${expense.id}', this)"><i class="bi bi-check-lg me-1"></i>Save</button>` : '';
-    const sectionKey = JSON.stringify([selectedDate, 'occasional', expense.id]);
-    const content = `<div class="quantity-toolbar">${quantityPickerButton(category, readOnly)}${action}</div>${fields}${customFields}${addButton}${linkedFields}<div class="quantity-row-summary small text-muted mt-1"></div>`;
-    return `<tr data-occasional-expense-id="${expense.id}" data-picker-key="${escapeHtml(pickerKey)}" data-picker-category="${escapeHtml(expense.category)}" data-expense-amount="${parseFloat(expense.amount) || 0}"><td data-label="Category type">${escapeHtml(typeNames.get(expense.typeId) || 'Unknown')}</td><td data-label="Category" class="fw-semibold"><div class="quantity-category-header"><div class="quantity-category-info">${escapeHtml(expense.category)}${pendingSlotHtml(expense.typeId, expense.category)}<div class="text-muted small">${formatCurrency(expense.amount)}</div></div>${quantitySectionToggleHtml(sectionKey, expense.category)}</div></td>${quantitySectionCellHtml(sectionKey, content)}</tr>`;
-  }).join('') : emptyRow(3, 'No occasional / online expenses recorded for this date.');
-  refreshQuantityValues(body);
+    const totalAmount = savedQuantity?.totalAmount ?? '';
+    return `<div class="quantity-price-group configured-quantity-field"${selected && !selected.has(quantity.id) ? ' hidden' : ''}><div class="quantity-field quantity-field-name"><span>Item</span><div class="quantity-item-name">${escapeHtml(quantity.name)}</div></div><label class="quantity-field quantity-field-amount"><span>Quantity</span><input type="number" class="form-control form-control-sm occasional-tab-quantity" data-quantity-category-id="${quantity.id}" data-name="${escapeHtml(quantity.name)}" data-unit="${quantity.unit}" min="0" step="0.01" value="${amount}"${readOnly ? ' readonly disabled' : ''}></label><div class="quantity-field quantity-field-unit"><span>Unit</span><div class="quantity-unit">${escapeHtml(quantity.unit)}</div></div>${quantityPriceInputHtml(unitPrice, readOnly, totalAmount)}</div>`;
+  }).join('');
+  const custom = saved.filter(quantity => !definitions.some(item => item.id === quantity.quantityCategoryId) && !quantity.sourceReceiptId);
+  const linked = saved.filter(quantity => quantity.sourceReceiptId);
+  const customFields = `<div class="occasional-onspot-quantity-fields">${custom.map(quantity => onSpotQuantityInput(quantity, 'occasional-onspot-quantity', { typeId: expense.typeId, category: expense.category, date: selectedDate, excludeExpenseId: expense.id })).join('')}</div>`;
+  const linkedByReceipt = new Map();
+  linked.forEach(quantity => {
+    if (!linkedByReceipt.has(quantity.sourceReceiptId)) linkedByReceipt.set(quantity.sourceReceiptId, []);
+    linkedByReceipt.get(quantity.sourceReceiptId).push(quantity);
+  });
+  const linkedFields = [...linkedByReceipt.entries()].map(([receiptId, group]) => {
+    const unlinkBtn = !readOnly ? `<button type="button" class="btn btn-sm btn-outline-danger ms-2" title="Unlink from receivable" onclick="unlinkExpenseFromReceipt('${escapeHtml(expense.id)}', '${escapeHtml(receiptId)}')"><i class="bi bi-x-circle me-1"></i>Unlink</button>` : '';
+    const items = group.map(linkedQuantityInputHtml).join('');
+    return `<div class="d-flex align-items-center mt-2 mb-1 text-muted small"><i class="bi bi-link-45deg me-1"></i>Linked from receivable${unlinkBtn}</div>${items}`;
+  }).join('');
+  const addButton = readOnly ? '' : '<button type="button" class="btn btn-sm btn-outline-primary" onclick="addOccasionalOnSpotQuantity(this)"><i class="bi bi-plus-lg me-1"></i>Add Quantity</button>';
+  // Like daily quantities, the explicit Save is only needed when auto-save is off.
+  const action = !readOnly ? `<button type="button" class="btn btn-sm btn-primary" title="Save quantities" onclick="saveOccasionalQuantities('${expense.id}', this)"${expenseAutoSaveEnabled ? ' hidden' : ''}><i class="bi bi-check-lg me-1"></i>Save</button>` : '';
+  const sectionKey = JSON.stringify([selectedDate, 'occasional', expense.id]);
+  const content = `<div class="quantity-toolbar"><span class="small fw-semibold text-muted"><i class="bi bi-box-seam me-1"></i>Quantities <span class="fw-normal">(optional)</span></span>${quantityPickerButton(category, readOnly)}${action}</div>${fields}${customFields}${addButton}${linkedFields}<div class="quantity-row-summary small text-muted mt-1"></div>`;
+  return {
+    pickerKey,
+    overview: `<div class="expense-quantity-overview"><span class="flex-grow-1"><i class="bi bi-box-seam me-1" aria-hidden="true"></i>Quantities</span>${quantitySectionToggleHtml(sectionKey, expense.category)}</div>`,
+    editor: quantitySectionCellHtml(sectionKey, content, 'occasional-quantity-overlay', 'div')
+  };
 }
 
-async function saveOccasionalQuantities(id, button) {
+async function saveOccasionalQuantities(id, button = null, { auto = false } = {}) {
   const expense = allExpenses.find(item => item.id === id && isOccasionalWorkflow(item.mode));
-  const row = button.closest('tr');
-  if (!expense || !row) return;
-  button.disabled = true;
+  const row = button?.closest('tr') || document.querySelector(`#occasionalExpenseBody tr[data-occasional-expense-id="${CSS.escape(id)}"]`);
+  if (!expense || !row) return false;
+  const saveButton = button || row.querySelector('button[title="Save quantities"]');
+  if (saveButton) saveButton.disabled = true;
   try {
     const quantities = [...row.querySelectorAll('.occasional-tab-quantity, .occasional-onspot-quantity')].filter(input => !input.closest('.configured-quantity-field')?.hidden).map(input => {
       const custom = input.closest('.onspot-quantity');
@@ -1003,12 +1202,37 @@ async function saveOccasionalQuantities(id, button) {
     });
     allExpenses = await api('GET', '/expenses');
     allExpenseQuantities = await api('GET', '/expenses/quantities');
-    renderOccasionalExpenses();
-    showNotification('Occasional / Online quantities updated.');
+    if (auto) {
+      // Rebuilding would drop edits in other occasional rows, matching the daily auto-save path.
+      markUnsavedChangesSaved(row);
+      const status = row.querySelector('.expense-row-status');
+      if (status) status.innerHTML = occasionalRowStatusHtml(expense);
+      if (saveButton) saveButton.disabled = false;
+    } else {
+      renderOccasionalExpenses();
+      showNotification('Occasional / Online quantities updated.');
+    }
+    return true;
   } catch (err) {
     showNotification('Quantity update failed: ' + err.message, 'danger');
-    button.disabled = false;
+    if (saveButton) saveButton.disabled = false;
+    return false;
   }
+}
+
+// Focus leaving an occasional row closes its overlay and auto-saves edited quantities.
+function leaveOccasionalRow(event) {
+  const row = event.target.closest?.('tr[data-occasional-expense-id]');
+  if (!row) return;
+  setTimeout(() => {
+    const active = document.activeElement;
+    if (row.contains(active) || isQuantityEditingOverlay(active)) return;
+    // Taps on blank areas are handled by pointerdown; ignore app/window switches.
+    if (active && active !== document.body && document.hasFocus()) collapseExpenseRowQuantities(row);
+    if (expenseAutoSaveEnabled && row.isConnected && row.querySelector('.unsaved-change')) {
+      saveOccasionalQuantities(row.dataset.occasionalExpenseId, null, { auto: true });
+    }
+  }, 0);
 }
 
 function editOccasionalExpense(id) {
@@ -1203,7 +1427,6 @@ function loadDateIntoForm(date) {
   }
 
   buildCategoryInputs(existing, isApproved, isCorrection ? editableCategories : null, editableTypeIds);
-  renderReceiptsOnDate(document.getElementById('receiptsOnDateDaily'), date, false);
 
   // Disable save button and remarks if approved
   const btnSave = document.getElementById('btnSaveExpense');
@@ -1217,6 +1440,8 @@ function loadDateIntoForm(date) {
     btnSave.innerHTML = '<i class="bi bi-check-lg me-1"></i>Save Expense';
     remarksInput.readOnly = false;
   }
+  // The form now reflects stored data, so nothing in it is pending.
+  markUnsavedChangesSaved();
 }
 
 function updateDateStatusColor(date) {
@@ -1258,11 +1483,10 @@ function renderExpenseDatePicker() {
     days += `<button type="button" class="expense-date-picker-day ${state}${date === document.getElementById('expDate').value ? ' selected' : ''}" data-picker-date="${date}" ${date > today ? 'disabled' : ''}>${day}</button>`;
   }
   picker.innerHTML = `<div class="expense-date-picker-header"><button type="button" data-picker-nav="prev" aria-label="Previous month"><i class="bi bi-chevron-left"></i></button><strong>${datePickerMonth.toLocaleDateString('en-US', { month: 'long', year: 'numeric' })}</strong><button type="button" data-picker-nav="next" aria-label="Next month"><i class="bi bi-chevron-right"></i></button></div><div class="expense-date-picker-weekdays">${['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].map(day => `<span>${day}</span>`).join('')}</div><div class="expense-date-picker-grid">${days}</div><div class="expense-date-picker-legend"><span><i class="approved"></i>Approved</span><span><i class="pending"></i>Pending</span><span><i class="rejected"></i>Rejected</span><span><i class="neutral"></i>Not approved/rejected</span></div>`;
-  picker.querySelectorAll('[data-picker-date]').forEach(button => button.addEventListener('click', () => {
-    document.getElementById('expDate').value = button.dataset.pickerDate;
+  picker.querySelectorAll('[data-picker-date]').forEach(button => button.addEventListener('click', async () => {
     picker.classList.remove('show');
     document.getElementById('expDate').setAttribute('aria-expanded', 'false');
-    loadDateIntoForm(button.dataset.pickerDate);
+    await switchExpenseDate(button.dataset.pickerDate);
   }));
   picker.querySelector('[data-picker-nav="prev"]')?.addEventListener('click', () => { datePickerMonth = new Date(year, month - 1, 1); renderExpenseDatePicker(); });
   picker.querySelector('[data-picker-nav="next"]')?.addEventListener('click', () => { datePickerMonth = new Date(year, month + 1, 1); renderExpenseDatePicker(); });
@@ -1319,7 +1543,7 @@ function buildCategoryInputs(existingMap, isReadOnly, editableCategories = null,
       const val = existingMap[c.name] > 0 ? existingMap[c.name] : '';
       const existingId = currentDailyRows.find(entry => !entry.onSpot && entry.category === c.name && entry.typeId === type.id)?.id || '';
       return '<div class="expense-category-row d-flex align-items-center gap-3 py-2">' +
-        '<span class="fw-medium flex-grow-1">' + c.name + pendingSlotHtml(type.id, c.name) + '</span>' +
+        '<span class="fw-medium flex-grow-1">' + c.name + pendingSlotHtml(type.id, c.name) + '<span class="expense-row-status"></span></span>' +
         '<div class="input-group expense-amount-input">' +
         '<span class="input-group-text fw-semibold">&#8377;</span>' +
         '<input type="number" class="form-control cat-amount" data-id="' + existingId + '" data-category="' + c.name + '" data-type="' + type.id + '" data-onspot="false" ' +
@@ -1327,7 +1551,7 @@ function buildCategoryInputs(existingMap, isReadOnly, editableCategories = null,
         '</div></div>';
     }).join('');
     const onSpotRows = onSpotEntries.map(entry => '<div class="expense-category-row onspot-row d-flex align-items-center gap-3 py-2">' +
-      '<input type="text" class="form-control onspot-name flex-grow-1" data-type="' + type.id + '" value="' + escapeHtml(entry.category) + '" placeholder="On-spot category"' + (readonlyAttrFor(entry.category).includes('readonly') ? ' readonly disabled' : '') + '>' + pendingSlotHtml(type.id, entry.category) +
+      '<input type="text" class="form-control onspot-name flex-grow-1" data-type="' + type.id + '" value="' + escapeHtml(entry.category) + '" placeholder="On-spot category"' + (readonlyAttrFor(entry.category).includes('readonly') ? ' readonly disabled' : '') + '>' + pendingSlotHtml(type.id, entry.category) + '<span class="expense-row-status"></span>' +
       '<div class="input-group expense-amount-input"><span class="input-group-text fw-semibold">&#8377;</span><input type="number" class="form-control cat-amount" data-id="' + entry.id + '" data-category="' + escapeHtml(entry.category) + '" data-type="' + type.id + '" data-onspot="true" min="0" step="0.01" value="' + entry.amount + '" oninput="updateTotal()"' + readonlyAttrFor(entry.category) + '></div>' +
       (readonlyAttrFor(entry.category).includes('readonly') ? '' : '<button type="button" class="btn btn-sm btn-outline-danger onspot-delete" title="Delete on-spot expense" onclick="deleteOnSpotExpense(\'' + entry.id + '\')"><i class="bi bi-trash"></i></button>') + '</div>').join('');
     const salaryRows = salaryEntries.map(entry => '<div class="expense-category-row salary-expense-row d-flex align-items-center gap-3 py-2">' +
@@ -1340,7 +1564,7 @@ function buildCategoryInputs(existingMap, isReadOnly, editableCategories = null,
       '<button type="button" class="expense-category-type-header" aria-expanded="false" onclick="toggleExpenseType(this)">' +
       '<span class="expense-category-type-title"><i class="bi bi-chevron-right expense-type-chevron"></i><span>' + (type.displayText || type.name) + '</span></span>' +
       '<strong class="expense-type-total" data-type-total="' + type.id + '">' + formatCurrency(0) + '</strong></button>' +
-      '<div class="expense-category-type-content">' + items + salaryRows + onSpotRows + '<div class="onspot-action-row">' + onSpotAction + '</div></div></section>';
+      '<div class="expense-category-type-content' + (type.expensesPerRow === 2 ? ' expense-columns-2' : '') + '">' + items + salaryRows + onSpotRows + '<div class="onspot-action-row">' + onSpotAction + '</div></div></section>';
   }).join('');
 
   const orderedGroups = [...grouped.values()].sort((a, b) => a.type.sortOrder - b.type.sortOrder);
@@ -1381,9 +1605,10 @@ function addOnSpotRow(button) {
   const actions = card.querySelector('.onspot-action-row');
   const row = document.createElement('div');
   row.className = 'expense-category-row onspot-row d-flex align-items-center gap-3 py-2';
-  row.innerHTML = '<input type="text" class="form-control onspot-name flex-grow-1" data-type="' + typeId + '" placeholder="On-spot category">' +
+  row.innerHTML = '<input type="text" class="form-control onspot-name flex-grow-1" data-type="' + typeId + '" placeholder="On-spot category"><span class="expense-row-status"></span>' +
     '<div class="input-group expense-amount-input"><span class="input-group-text fw-semibold">&#8377;</span><input type="number" class="form-control cat-amount" data-category="" data-type="' + typeId + '" data-onspot="true" data-quantity-key="new-' + (++nextOnSpotQuantityKey) + '" min="0" step="0.01" placeholder="0" oninput="updateTotal()"></div>';
   content.insertBefore(row, actions);
+  scheduleQuantityInputsRender();
   row.querySelector('.onspot-name').focus();
 }
 
@@ -1416,7 +1641,12 @@ function addOnSpotQuantity(button) {
 }
 
 function deleteOnSpotQuantity(button) {
+  const row = button.closest('tr');
   button.closest('.onspot-quantity').remove();
+  if (row) updateQuantityRowSummary(row);
+  if (row?.dataset.occasionalExpenseId && expenseAutoSaveEnabled) {
+    saveOccasionalQuantities(row.dataset.occasionalExpenseId, null, { auto: true });
+  }
 }
 
 function addOccasionalOnSpotQuantity(button) {
@@ -1712,23 +1942,24 @@ function findConfiguredCategory(name, typeId) {
     || allCategories.find(item => item.name.trim().toLowerCase() === normalized);
 }
 
-// Quantities are captured for on-spot rows with amount + name, and for any configured category
-// whose quantity fields are available — so cashiers can see and enter default quantities before typing the amount.
+// Render one editor beneath its payment row, including quantity-only entries.
+// The hidden tbody is only a parsing workspace; live fields stay inside categoryInputs.
 function renderQuantityInputs() {
   const body = document.getElementById('quantityInputsBody');
-  const countBadge = document.getElementById('quantityTabCount');
+  const container = document.getElementById('categoryInputs');
   if (!body) return;
-  // Rebuilding the pane while the user is typing in it would drop the in-progress .onspot-quantity node they added.
-  if (body.contains(document.activeElement)) return;
+  // Never replace a focused quantity field or an in-progress custom item.
+  if (document.activeElement?.closest?.('#categoryInputs .expense-quantity-cell')) return;
 
-  const typeNames = new Map(allCategoryTypes.map(type => [type.id, type.displayText || type.name]));
   const entered = [...document.querySelectorAll('.cat-amount')].filter(input => {
+    if (input.closest('.salary-expense-row')) return false;
+    if (input.dataset.onspot === 'true') return !!input.closest('.onspot-row')?.querySelector('.onspot-name')?.value.trim();
     if ((parseFloat(input.value) || 0) > 0) return true;
-    if (input.dataset.onspot === 'true') return false;
+    if (input.dataset.id && allExpenseQuantities.some(quantity => quantity.expenseId === input.dataset.id)) return true;
     const category = findConfiguredCategory(input.dataset.category, input.dataset.type);
     return !!category && allQuantityCategories.some(quantity => quantity.categoryId === category.id);
   });
-  const drafts = new Map([...body.querySelectorAll('.expense-quantity')].map(input => {
+  const drafts = new Map([...container.querySelectorAll('.expense-quantity')].map(input => {
     const row = input.closest('tr');
     const custom = input.closest('.onspot-quantity');
     return [`${row.dataset.rowKey}|${custom ? custom.querySelector('.expense-quantity-name').value.trim() : input.dataset.quantityCategoryId}`,
@@ -1738,9 +1969,9 @@ function renderQuantityInputs() {
   }));
 
   // Custom on-spot quantities exist only in the DOM until save, so carry them over as-is.
-  const renderedRowKeys = new Set([...body.querySelectorAll('tr[data-row-key]')].map(row => row.dataset.rowKey));
+  const renderedRowKeys = new Set([...container.querySelectorAll('tr[data-row-key]')].map(row => row.dataset.rowKey));
   const customDrafts = new Map();
-  body.querySelectorAll('.onspot-quantity').forEach(group => {
+  container.querySelectorAll('.onspot-quantity').forEach(group => {
     const rowKey = group.closest('tr').dataset.rowKey;
     const input = group.querySelector('.expense-quantity');
     if (!customDrafts.has(rowKey)) customDrafts.set(rowKey, []);
@@ -1816,22 +2047,44 @@ function renderQuantityInputs() {
 
     if (!fields && !onSpot && !customFields) return '';
     const sectionKey = JSON.stringify([getSelectedExpenseDate(), 'daily', typeId, categoryBalanceName(name), onSpot]);
-    const content = `${matchNote}<div class="quantity-toolbar">${quantityPickerButton(category, !!readOnly)}${readOnly ? '' : '<button type="button" class="btn btn-sm btn-primary" title="Save all daily expenses" onclick="saveDailyQuantities(this)"><i class="bi bi-check-lg me-1"></i>Save</button>'}</div>${fields}${customFields}<div class="quantity-row-summary small text-muted mt-1"></div>`;
-    return `<tr data-row-key="${rowKey}" data-picker-key="${escapeHtml(pickerKey)}" data-picker-category="${escapeHtml(name)}" data-expense-amount="${parseFloat(input.value) || 0}">
-      <td data-label="Category type">${escapeHtml(typeNames.get(typeId) || 'Unassigned type')}</td>
-      <td data-label="Category" class="fw-semibold"><div class="quantity-category-header"><div class="quantity-category-info">${escapeHtml(name)}${pendingSlotHtml(typeId, name)}<div class="text-muted small">${formatCurrency(parseFloat(input.value) || 0)}</div></div>${quantitySectionToggleHtml(sectionKey, name)}</div></td>
+    const content = `${matchNote}<div class="quantity-toolbar"><span class="small fw-semibold text-muted"><i class="bi bi-box-seam me-1"></i>Quantities <span class="fw-normal">(optional)</span></span>${quantityPickerButton(category, !!readOnly)}</div>${fields}${customFields}<div class="quantity-row-summary small text-muted mt-1"></div>`;
+    return `<tr data-row-key="${escapeHtml(rowKey)}" data-picker-key="${escapeHtml(pickerKey)}" data-picker-category="${escapeHtml(name)}" data-expense-amount="${parseFloat(input.value) || 0}">
+      <td class="expense-quantity-heading"><div class="expense-quantity-overview"><span class="expense-quantity-preview"><i class="bi bi-box-seam me-1" aria-hidden="true"></i>Quantities</span>${quantitySectionToggleHtml(sectionKey, name)}</div></td>
       ${quantitySectionCellHtml(sectionKey, content, 'expense-quantity-cell')}
     </tr>`;
   }).filter(Boolean);
 
-  body.innerHTML = rows.join('') || emptyRow(3, 'Enter an expense amount for a category that has quantity fields configured.');
+  body.innerHTML = rows.join('');
   refreshQuantityValues(body);
-  if (countBadge) countBadge.textContent = rows.length;
+  mountInlineQuantityRows(body, container, entered);
+}
+
+function mountInlineQuantityRows(body, container, inputs) {
+  const rows = new Map([...body.querySelectorAll('tr[data-row-key]')].map(row => [row.dataset.rowKey, row]));
+  container.querySelectorAll('.expense-inline-quantities, .expense-quantity-overview').forEach(element => element.remove());
+  inputs.forEach(input => {
+    const row = rows.get(input.dataset.quantityRowKey);
+    const paymentRow = input.closest('.expense-category-row');
+    if (!row || !paymentRow) return;
+    const heading = row.querySelector('.expense-quantity-heading');
+    paymentRow.insertBefore(heading.firstElementChild, input.closest('.expense-amount-input'));
+    heading.remove();
+    const table = document.createElement('table');
+    table.className = 'table expense-inline-quantities mb-0';
+    table.setAttribute('aria-label', `Quantities for ${row.dataset.pickerCategory}`);
+    table.createTBody().appendChild(row);
+    if (input.readOnly) {
+      row.querySelectorAll('input, select, button:not(.quantity-section-toggle)').forEach(field => { field.disabled = true; });
+    }
+    paymentRow.appendChild(table);
+    updateInlineQuantitySummary(row);
+    updateDailyRowStatus(paymentRow);
+  });
 }
 
 function collectQuantitiesFor(input) {
   const typeId = input.dataset.type;
-  const row = document.querySelector(`#quantityInputsBody tr[data-row-key="${CSS.escape(input.dataset.quantityRowKey || quantityRowKey(input, input.dataset.category))}"]`);
+  const row = document.querySelector(`#categoryInputs tr[data-row-key="${CSS.escape(input.dataset.quantityRowKey || quantityRowKey(input, input.dataset.category))}"]`);
   if (!row) return [];
   return [...row.querySelectorAll('.expense-quantity')].filter(input => !input.closest('.configured-quantity-field')?.hidden).map(quantityInput => {
     const custom = quantityInput.closest('.onspot-quantity');
@@ -1887,6 +2140,7 @@ async function save(options = {}) {
 
   try {
     const saved = await api('POST', '/expenses/bulk', { date, entries, remarks });
+    markUnsavedChangesSaved(dailyExpenseForm());
     if (!silent) {
       const msg = 'Expense submitted for approval.';
       showNotification(msg);
@@ -2361,9 +2615,11 @@ function destroyChart() {
   if (expChart) { expChart.destroy(); expChart = null; }
 }
 
-function editFromReport(date) {
-  bootstrap.Modal.getInstance(document.getElementById('reportModal')).hide();
-  document.getElementById('expDate').value = date;
-  loadDateIntoForm(date);
-  window.scrollTo({ top: 0, behavior: 'smooth' });
+async function editFromReport(date) {
+  const reportModal = document.getElementById('reportModal');
+  const hidden = new Promise(resolve => reportModal.addEventListener('hidden.bs.modal', resolve, { once: true }));
+  bootstrap.Modal.getInstance(reportModal).hide();
+  // Wait for the report modal to close so the unsaved-changes prompt is not stacked on it.
+  if (hasUnsavedChanges()) await hidden;
+  if (await switchExpenseDate(date)) window.scrollTo({ top: 0, behavior: 'smooth' });
 }

@@ -53,7 +53,7 @@ function renderTable(list) {
   tbody.innerHTML = sorted.map(c => `
     <tr>
       <td data-label="Order" class="text-center text-muted">${c.sortOrder}</td>
-      <td data-label="Category" class="fw-semibold">${c.name}<div class="text-muted small">${c.typeName || (allTypes.find(t => t.id === c.typeId) || { name: 'General' }).name}</div></td>
+      <td data-label="Category" class="fw-semibold">${c.name}${c.paymentPending ? ' <span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle fw-normal">Payment pending</span>' : ''}<div class="text-muted small">${c.typeName || (allTypes.find(t => t.id === c.typeId) || { name: 'General' }).name}</div></td>
       <td data-label="Status">${statusBadge(c.status)}</td>
       <td data-label="Actions">
         <div class="d-flex gap-1">
@@ -202,11 +202,11 @@ function renderTypes() {
     return '<span class="badge bg-primary-subtle text-primary border border-primary-subtle">Day / Sale</span>';
   };
   body.innerHTML = allTypes.map(t => `<tr>
-    <td data-label="Order">${t.sortOrder}</td><td data-label="Internal name" class="fw-semibold">${t.name}</td><td data-label="Display text">${t.displayText || t.name}</td><td data-label="Workflow">${workflowBadge(t.workflow)}</td><td data-label="Cash enabled">${t.cashEnabled ? '<span class="badge bg-success-subtle text-success border border-success-subtle">Yes</span>' : '<span class="badge bg-secondary-subtle text-secondary border border-secondary-subtle">No</span>'}</td>
+    <td data-label="Order">${t.sortOrder}</td><td data-label="Internal name" class="fw-semibold">${t.name}</td><td data-label="Display text">${t.displayText || t.name}</td><td data-label="Workflow">${workflowBadge(t.workflow)}</td><td data-label="Cash enabled">${t.cashEnabled ? '<span class="badge bg-success-subtle text-success border border-success-subtle">Yes</span>' : '<span class="badge bg-secondary-subtle text-secondary border border-secondary-subtle">No</span>'}</td><td data-label="Expenses per row">${t.expensesPerRow === 2 ? 2 : 1}</td>
     <td data-label="Access">${t.accessMode === 'Limited' ? '<span class="badge bg-warning-subtle text-warning border border-warning-subtle">Limited</span>' : '<span class="badge bg-success-subtle text-success border border-success-subtle">All users</span>'}</td>
     <td data-label="Users">${t.accessMode === 'Limited' ? (t.allowedUserIds.map(id => (allUsers.find(u => u.id === id) || {}).displayName || id).join(', ') || 'None') : 'Everyone'}</td>
     <td data-label="Actions"><div class="d-flex gap-1"><button class="btn btn-sm btn-outline-primary btn-action" onclick="openTypeEdit('${t.id}')" title="Edit"><i class="bi bi-pencil"></i></button><button class="btn btn-sm btn-outline-danger btn-action" onclick="removeType('${t.id}')" title="Delete"><i class="bi bi-trash"></i></button></div></td>
-  </tr>`).join('') || emptyRow(8, 'No category types yet.');
+  </tr>`).join('') || emptyRow(9, 'No category types yet.');
 }
 
 function setupTypeModal() {
@@ -240,6 +240,7 @@ function openTypeEdit(id) {
   document.getElementById('typeStatus').value = type.status;
   document.getElementById('typeWorkflow').value = type.workflow || 'Daily Cash';
   document.getElementById('typeCashEnabled').checked = type.cashEnabled !== false;
+  document.getElementById('typeExpensesPerRow').value = String(type.expensesPerRow === 2 ? 2 : 1);
   document.getElementById('typeAccess').value = type.accessMode;
   renderTypeUsers(type.allowedUserIds); toggleTypeUsers();
   bootstrap.Modal.getOrCreateInstance(document.getElementById('typeModal')).show();
@@ -253,6 +254,7 @@ async function saveType() {
     status: document.getElementById('typeStatus').value,
     workflow: document.getElementById('typeWorkflow').value,
     cashEnabled: document.getElementById('typeCashEnabled').checked,
+    expensesPerRow: parseInt(document.getElementById('typeExpensesPerRow').value) || 1,
     accessMode: document.getElementById('typeAccess').value,
     allowedUserIds: [...document.querySelectorAll('.type-user-check:checked')].map(el => el.value)
   };
@@ -280,7 +282,8 @@ async function save() {
     sortOrder: parseInt(document.getElementById('catOrder').value) || 1,
     status: document.getElementById('catStatus').value,
     typeId: document.getElementById('catType').value,
-    handpickQuantities: document.getElementById('catHandpickQuantities').checked
+    handpickQuantities: document.getElementById('catHandpickQuantities').checked,
+    paymentPending: document.getElementById('catPaymentPending').checked
   };
 
   const btn = document.getElementById('btnSaveCategory');
@@ -318,6 +321,7 @@ async function openEdit(id) {
   document.getElementById('catOrder').value = c.sortOrder;
   document.getElementById('catStatus').value = c.status;
   document.getElementById('catHandpickQuantities').checked = !!c.handpickQuantities;
+  document.getElementById('catPaymentPending').checked = !!c.paymentPending;
   populateTypeSelect();
   document.getElementById('catType').value = c.typeId || '';
   categoryQuantities = await api('GET', `/categories/${id}/quantities`);

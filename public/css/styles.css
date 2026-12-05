@@ -129,6 +129,7 @@ body {
 .main-content {
   margin-left: var(--sidebar-w);
   flex: 1;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   min-height: 100vh;
@@ -371,6 +372,38 @@ body.tamil-keyboard-ready .tamil-keyboard-panel.show { display: block; }
 .expense-category-type-card:not(.is-collapsed) .expense-type-chevron { transform: rotate(90deg); }
 .expense-category-row { padding-left: .85rem !important; padding-right: .85rem !important; border-bottom: 1px solid #eef2f7; }
 .expense-category-row:last-child { border-bottom: 0; }
+@media (min-width: 992px) {
+  .expense-category-type-content.expense-columns-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .expense-columns-2 > .expense-category-row { flex-wrap: wrap; gap: .35rem .5rem !important; min-width: 0; }
+  .expense-columns-2 > .expense-category-row:nth-child(odd) { border-right: 1px solid #eef2f7; }
+  .expense-columns-2 > .expense-category-row > .fw-medium,
+  #categoryInputs .expense-columns-2 > .expense-category-row > .onspot-name { flex: 1 1 40%; min-width: 0; overflow-wrap: anywhere; }
+  /* Name and quantity label fill the first line, so the amount wraps below when quantities exist. */
+  .expense-columns-2 .expense-quantity-overview { flex: 1 1 50%; min-width: 0; }
+  .expense-columns-2 .expense-quantity-preview { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* Amount always starts the second line and fills it (beside the delete button on on-spot rows). */
+  .expense-columns-2 .expense-amount-input { flex: 1 0 calc(100% - 3rem); width: auto; min-width: 0; }
+  .expense-columns-2 > .expense-category-row > .btn { flex: 0 0 2.5rem; }
+  .expense-columns-2 > .onspot-action-row { grid-column: 1 / -1; }
+  .expense-columns-2 .expense-inline-quantities { min-width: 0; }
+  .expense-columns-2 .quantity-toolbar { flex-wrap: wrap; }
+  /* Quantity details float over neighbouring rows so the grid row height stays fixed. */
+  .expense-category-type-card:has(.expense-columns-2) { overflow: visible; }
+  .expense-columns-2 > .expense-category-row { position: relative; }
+  .expense-columns-2 > .expense-category-row > .expense-inline-quantities {
+    position: absolute;
+    top: calc(100% - .25rem);
+    left: .5rem;
+    width: calc(100% - 1rem);
+    margin: 0;
+    z-index: 20;
+    background: #fff;
+    border: 1px solid #bfdbfe;
+    border-radius: 8px;
+    box-shadow: 0 12px 28px rgba(15,23,42,.18);
+  }
+  .expense-columns-2 .expense-inline-quantities > tbody > tr > td { padding: .65rem; border-top: 0; }
+}
 .expense-amount-input { width: 160px; flex-shrink: 0; }
 .expense-category-type-locked { opacity: .8; }
 .expense-date-approved,
@@ -486,6 +519,11 @@ body.tamil-keyboard-ready .tamil-keyboard-panel.show { display: block; }
 .form-control:focus, .form-select:focus {
   border-color: var(--primary);
   box-shadow: 0 0 0 3px rgba(59,130,246,.14);
+}
+.unsaved-change,
+.unsaved-change:focus {
+  border-color: #dc3545 !important;
+  box-shadow: 0 0 0 3px rgba(220,53,69,.22) !important;
 }
 .input-group-text { font-size: .865rem; background: #f8fafc; border-color: var(--border); }
 
@@ -730,8 +768,37 @@ tr th {
 }
 .quantity-cards tbody td[data-label="Quantities"]::before { display: none; }
 .quantity-cards tbody td.quantity-section-cell[hidden] { display: none; }
-.quantity-category-header { display: flex; align-items: flex-start; gap: .5rem; }
 .quantity-category-info { flex: 1 1 auto; min-width: 0; }
+.expense-row-status:empty { display: none; }
+.badge-overshoot { background-color: #fd7e14; color: #fff; }
+/* Occasional expense quantities: summary in the Category cell, editor floats over the rows below. */
+.occasional-expense-row { cursor: pointer; }
+.occasional-expense-row .expense-quantity-overview { margin-top: .25rem; }
+.occasional-expense-row:has(.quantity-section-toggle[aria-expanded="true"]) > td { background: #eff6ff; }
+.occasional-quantity-overlay {
+  margin-top: .5rem;
+  padding: .65rem;
+  border: 1px solid #bfdbfe;
+  border-radius: 8px;
+  background: #fff;
+  font-weight: 400;
+  cursor: auto;
+  container: quantity-list / inline-size;
+}
+.occasional-quantity-overlay[hidden] { display: none; }
+@media (min-width: 576px) {
+  .occasional-expenses-table { overflow: visible; }
+  .occasional-expense-row { position: relative; }
+  .occasional-quantity-overlay {
+    position: absolute;
+    top: calc(100% - .25rem);
+    left: .5rem;
+    right: .5rem;
+    margin: 0;
+    z-index: 20;
+    box-shadow: 0 12px 28px rgba(15,23,42,.18);
+  }
+}
 .quantity-section-toggle {
   display: inline-flex;
   align-items: center;
@@ -753,13 +820,42 @@ tr th {
 .quantity-toolbar { display: flex; align-items: center; gap: .5rem; margin-bottom: .75rem; }
 .quantity-toolbar:empty { display: none; }
 .quantity-toolbar > button:last-child:not(:first-child),
-.quantity-toolbar > button[title="Save quantities"],
-.quantity-toolbar > button[title="Save all daily expenses"] { margin-left: auto; }
+.quantity-toolbar > button[title="Save quantities"] { margin-left: auto; }
 .quantity-toolbar > button { white-space: nowrap; }
 .quantity-cards tbody td[data-label="Actions"] { grid-column: 1 / -1; text-align: right; }
 .quantity-cards tbody td[data-label="Actions"]::before,
 .quantity-cards tbody td[colspan]::before { display: none; }
 .quantity-cards tbody td[colspan] { grid-column: 1 / -1; text-align: center; }
+/* Keep payment and goods entry together without duplicating editable fields. */
+#categoryInputs .expense-category-row { flex-wrap: wrap; }
+#categoryInputs .onspot-name { flex-basis: 8rem; min-width: 0; }
+.expense-inline-quantities { flex: 0 0 100%; width: 100%; margin-top: -.25rem; }
+.expense-inline-quantities > tbody > tr > td {
+  display: block;
+  padding: .65rem 0 0;
+  border: 0;
+  border-top: 1px dashed var(--border);
+  background: transparent;
+  box-shadow: none;
+  container: quantity-list / inline-size;
+}
+.expense-quantity-overview {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  flex: 1 1 10rem;
+  min-width: 0;
+  padding: .15rem 0;
+  color: var(--text-muted);
+  font-size: .78rem;
+  font-weight: 400;
+}
+.expense-quantity-preview { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.expense-quantity-overview .quantity-section-toggle { padding: .35rem .25rem; min-height: 36px; }
+#categoryInputs .expense-category-row:not(:has(.quantity-section-toggle[aria-expanded="true"])) > .expense-inline-quantities { display: none; }
+.expense-inline-quantities > tbody > tr > td.quantity-section-cell { border-top: 0; padding-bottom: .5rem; }
+.expense-inline-quantities > tbody > tr > td.quantity-section-cell[hidden] { display: none; }
+.expense-inline-quantities .quantity-toolbar { flex-wrap: wrap; }
 @container quantity-list (max-width: 34rem) {
   .quantity-price-group, .quantity-linked {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -771,4 +867,97 @@ tr th {
   .quantity-unit { min-height: 40px; }
   .quantity-delete { grid-column: 2; justify-self: end; min-height: 40px; }
   .quantity-toolbar > button { min-height: 40px; }
+}
+/* Half-width cells in two-per-row category types stack each field. */
+@container quantity-list (max-width: 15rem) {
+  .quantity-price-group, .quantity-linked { grid-template-columns: minmax(0, 1fr); }
+  .quantity-delete { grid-column: 1; }
+}
+
+/* Phone layouts: keep the page within the viewport and make dense content usable. */
+@media (max-width: 575.98px) {
+  .sidebar { max-width: calc(100vw - 3rem); height: 100dvh; min-height: 0; overscroll-behavior: contain; }
+  .sidebar .nav-link { min-height: 44px; }
+  .mobile-toggle { min-width: 44px; min-height: 44px; border-radius: 8px; }
+  .mobile-toggle:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+  .top-navbar { padding: .5rem .75rem; }
+  .top-navbar > div { min-width: 0; }
+  .top-navbar > div:first-child { gap: .5rem !important; }
+  .top-navbar:has(#btnEmployeeExpense) > div:nth-child(2) {
+    order: 3;
+    width: 100%;
+    flex-wrap: wrap;
+  }
+  .top-navbar:has(#btnEmployeeExpense) > div:nth-child(2) .btn { flex: 1 1 10rem; white-space: normal; }
+  #_userBadge .badge { max-width: 7rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .content-wrapper { min-width: 0; }
+  .card-panel-header, .card-panel-body { padding: .85rem; }
+  .card-panel-header > *, .card-panel-body > * { min-width: 0; max-width: 100%; }
+  .card-panel-header > .d-flex { flex-wrap: wrap; }
+  .stat-card { height: 100%; padding: .75rem; gap: .6rem; }
+  .stat-card > div:last-child { min-width: 0; }
+  .stat-icon { width: 36px; height: 36px; font-size: 1rem; }
+  .stat-label { font-size: .66rem; overflow-wrap: anywhere; }
+  .stat-value { font-size: clamp(.9rem, 4vw, 1.1rem); overflow-wrap: anywhere; }
+  .form-control, .form-select, .sales-entry-cell .form-control, .sales-entry-cell .form-select,
+  .sales-shift-card .form-control { min-width: 0; min-height: 44px; font-size: 16px; }
+  .btn { min-height: 40px; }
+  .modal-dialog { max-width: calc(100% - 1rem); }
+  .modal-footer .btn { flex: 1 1 auto; }
+  .table-responsive { max-width: 100%; -webkit-overflow-scrolling: touch; }
+  .quantity-toolbar { flex-wrap: wrap; }
+  .quantity-toolbar > button { white-space: normal; }
+  .expense-date-picker { max-width: 100%; }
+
+  /* Each cell occupies a full row; do not hide the final value when it isn't an action. */
+  .mobile-grid-table:not(.quantity-cards):not(.shift-summary-table) tbody tr {
+    grid-template-columns: minmax(0, 1fr);
+    gap: .35rem;
+  }
+  .mobile-grid-table:not(.quantity-cards):not(.shift-summary-table) tbody td,
+  .mobile-grid-table:not(.quantity-cards):not(.shift-summary-table) tbody td:first-child,
+  .mobile-grid-table:not(.quantity-cards):not(.shift-summary-table) tbody td:last-child {
+    display: block;
+    grid-column: 1;
+    width: 100%;
+    padding: .2rem 0;
+    border: 0;
+    overflow-wrap: anywhere;
+    text-align: left !important;
+  }
+  .mobile-grid-table:not(.quantity-cards):not(.shift-summary-table) tbody td::before,
+  .mobile-grid-table:not(.quantity-cards):not(.shift-summary-table) tbody td:first-child::before,
+  .mobile-grid-table:not(.quantity-cards):not(.shift-summary-table) tbody td:last-child::before {
+    display: block;
+    margin-bottom: .15rem;
+  }
+  .mobile-grid-table:not(.quantity-cards):not(.shift-summary-table) tbody td[data-label="Actions"]::before,
+  .mobile-grid-table:not(.quantity-cards):not(.shift-summary-table) tbody td[colspan]::before { display: none; }
+  .mobile-grid-table:not(.quantity-cards):not(.shift-summary-table) tbody td[hidden] { display: none; }
+  .mobile-grid-table:not(.quantity-cards):not(.shift-summary-table) tbody td[colspan] { text-align: center !important; }
+  .mobile-grid-table:not(.quantity-cards):not(.shift-summary-table) tbody td > .d-flex { justify-content: flex-start; flex-wrap: wrap; }
+}
+
+/* Mobile expense rows: details open on row selection and are highlighted when shown. */
+@media (max-width: 991.98px) {
+  .expenses-page #categoryInputs .expense-quantity-overview {
+    display: none;
+  }
+  .expenses-page #categoryInputs .expense-inline-quantities > tbody > tr > td.quantity-section-cell {
+    margin-bottom: .5rem;
+    padding: .65rem;
+    border: 1px solid #bfdbfe;
+    border-radius: 8px;
+    background: #eff6ff;
+  }
+  .expenses-page #categoryInputs .quantity-price-group,
+  .expenses-page #categoryInputs .quantity-linked { border-bottom-color: #bfdbfe; }
+  .expenses-page .quantity-price-group:focus-within {
+    background: #dbeafe;
+    outline: none;
+  }
+  .expenses-page .quantity-cards tbody tr:has(.quantity-section-toggle[aria-expanded="true"]) {
+    border-color: var(--border);
+    box-shadow: var(--shadow);
+  }
 }

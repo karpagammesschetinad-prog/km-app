@@ -41,12 +41,14 @@ document.addEventListener('DOMContentLoaded', async () => {
   if (!user) return;
   if (!canAccess('consumption')) { window.location.href = '/index.html'; return; }
   setupControls();
+  trackUnsavedChanges([document.getElementById('stockBody'), document.getElementById('entriesBody')], { onSave: saveUnsavedConsumption });
   document.getElementById('btnRefreshConsumption')?.addEventListener('click', () => loadPage());
   // Auto-refresh when the user returns to this tab so expense-quantity edits made elsewhere show up.
+  // Skipped while edits are pending because the refresh rebuilds the entry rows.
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') loadPage();
+    if (document.visibilityState === 'visible' && !hasUnsavedChanges()) loadPage();
   });
-  window.addEventListener('focus', () => loadPage());
+  window.addEventListener('focus', () => { if (!hasUnsavedChanges()) loadPage(); });
   await loadPage();
 });
 
@@ -62,6 +64,7 @@ function setupControls() {
     await refreshEntryPreviews();
     renderStockTable();
   });
+  guardUnsavedChanges(entryDateInput);
 
   const start = new Date();
   start.setDate(start.getDate() - 30);
@@ -302,9 +305,9 @@ function attachStockRowHandlers(quantityCategoryId) {
   saveBtn.addEventListener('click', () => saveStockRow(quantityCategoryId));
 }
 
-async function saveStockRow(quantityCategoryId) {
+async function saveStockRow(quantityCategoryId, { reload = true } = {}) {
   const row = document.querySelector(`tr[data-quantity-id="${quantityCategoryId}"]`);
-  if (!row) return;
+  if (!row) return false;
   const availableBefore = parseFloat(row.dataset.availableBefore) || 0;
   const used = row.querySelector('.js-used');
   const avail = row.querySelector('.js-avail');
@@ -319,7 +322,7 @@ async function saveStockRow(quantityCategoryId) {
     availableStock = availableBefore - parseFloat(used.value);
   } else {
     showNotification('Enter Used or Available for this quantity.', 'warning');
-    return;
+    return false;
   }
 
   saveBtn.disabled = true;
@@ -328,7 +331,14 @@ async function saveStockRow(quantityCategoryId) {
       date: entryDate, quantityCategoryId, availableStock, remarks, allowAnomaly
     });
     showNotification('Recorded.', 'success');
-    await loadPage();
+    if (reload) {
+      await loadPage();
+    } else {
+      // Clear the row so a later save cannot record the same consumption twice.
+      row.querySelectorAll('.js-used, .js-avail, .js-remarks').forEach(input => { input.value = ''; input.disabled = false; });
+      markUnsavedChangesSaved(row);
+    }
+    return true;
   } catch (err) {
     if (/exceeds what was available|cannot be zero/i.test(err.message)) {
       const anomalyMsg = row.querySelector('.js-anomaly-msg');
@@ -340,9 +350,28 @@ async function saveStockRow(quantityCategoryId) {
     } else {
       showNotification('Error: ' + err.message, 'danger');
     }
+    return false;
   } finally {
     saveBtn.disabled = false;
   }
+}
+
+async function saveUnsavedConsumption() {
+  const rows = [...document.querySelectorAll('#stockBody tr[data-quantity-id]')].filter(row => row.querySelector('.unsaved-change'));
+  let allSaved = true;
+  let anySaved = false;
+  for (const row of rows) {
+    const saved = await saveStockRow(row.dataset.quantityId, { reload: false });
+    allSaved = allSaved && saved;
+    anySaved = anySaved || saved;
+  }
+  const editRow = document.querySelector('#entriesBody tr[data-edit-id]');
+  if (editRow?.querySelector('.unsaved-change')) {
+    const saved = await saveEditEntry(readEditRowValues(editRow), { reload: false });
+    allSaved = allSaved && saved;
+    anySaved = anySaved || saved;
+  }
+  if (anySaved && allSaved) await loadPage();
 }
 
 /* ---------- History table with inline edit ---------- */
@@ -414,7 +443,6 @@ function attachEditRowHandlers() {
   const used = row.querySelector('.js-edit-used');
   const avail = row.querySelector('.js-edit-avail');
   const dateInput = row.querySelector('.js-edit-date');
-  const remarksInput = row.querySelector('.js-edit-remarks');
   const anomalyWrap = row.querySelector('.js-edit-anomaly-wrap');
   const anomalyMsg = row.querySelector('.js-edit-anomaly-msg');
   const allowCheckbox = row.querySelector('.js-edit-allow');
@@ -460,12 +488,7 @@ function attachEditRowHandlers() {
   };
 
   row.querySelector('.js-edit-cancel').addEventListener('click', () => cancelEditEntry());
-  row.querySelector('.js-edit-save').addEventListener('click', () => saveEditEntry({
-    date: dateInput ? dateInput.value : null,
-    availableStock: avail.value === '' ? null : parseFloat(avail.value),
-    remarks: remarksInput.value.trim(),
-    allowAnomaly: allowCheckbox.checked
-  }));
+  row.querySelector('.js-edit-save').addEventListener('click', () => saveEditEntry(readEditRowValues(row)));
   if (dateInput) {
     dateInput.addEventListener('change', async () => {
       const entry = entries.find(item => item.id === editingEntryId);
@@ -503,17 +526,30 @@ function cancelEditEntry() {
   renderEntriesTable();
 }
 
-async function saveEditEntry({ date, availableStock, remarks, allowAnomaly }) {
+function readEditRowValues(row) {
+  const dateInput = row.querySelector('.js-edit-date');
+  const avail = row.querySelector('.js-edit-avail');
+  return {
+    date: dateInput ? dateInput.value : null,
+    availableStock: avail.value === '' ? null : parseFloat(avail.value),
+    remarks: row.querySelector('.js-edit-remarks').value.trim(),
+    allowAnomaly: row.querySelector('.js-edit-allow').checked
+  };
+}
+
+async function saveEditEntry({ date, availableStock, remarks, allowAnomaly }, { reload = true } = {}) {
   if (availableStock === null || !Number.isFinite(availableStock)) {
     showNotification('Enter Used or Available.', 'warning');
-    return;
+    return false;
   }
   try {
     await api('PUT', `/consumption/${editingEntryId}`, { date, availableStock, remarks, allowAnomaly });
     showNotification('Entry updated.', 'success');
     editingEntryId = null;
     editingContext = null;
-    await loadPage();
+    if (reload) await loadPage();
+    else renderEntriesTable();
+    return true;
   } catch (err) {
     if (/exceeds what was available|cannot be zero/i.test(err.message)) {
       const row = document.querySelector('tr[data-edit-id]');
@@ -526,6 +562,7 @@ async function saveEditEntry({ date, availableStock, remarks, allowAnomaly }) {
     } else {
       showNotification('Error: ' + err.message, 'danger');
     }
+    return false;
   }
 }
 

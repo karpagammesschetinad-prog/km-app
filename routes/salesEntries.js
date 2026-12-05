@@ -3,6 +3,7 @@ const router = express.Router();
 const { v4: uuidv4 } = require('uuid');
 const { SHEETS, getAllRows, appendRow, updateRow, deleteRow } = require('../services/googleSheets');
 const { requireAuth, requireSuperUser } = require('../middleware/authMiddleware');
+const { ACCOUNT_PAYMENT_TYPES, isAccountPaymentType } = require('../config/salesPaymentTypes');
 
 const C = { ID: 0, DATE: 1, SHIFT: 2, PAYMENT_TYPE: 3, VENDOR: 4, AMOUNT: 5, ENTERED_BY: 6, CREATED_AT: 7, UPDATED_AT: 8 };
 const SHIFTS = ['Morning', 'Afternoon', 'Night', 'Day'];
@@ -106,18 +107,24 @@ router.post('/', requireAuth, async (req, res) => {
       const setting = key => settingRows.find(row => row[0] === key)?.[1] || '';
       const configuredTypes = String(setting('PAYMENT_TYPES') || 'Cash').split(',').map(value => value.trim()).filter(Boolean);
       const configuredVendors = String(setting('ONLINE_VENDORS')).split(',').map(value => value.trim()).filter(Boolean);
-      const normalizedEntries = entries.map(entry => ({
-        ...entry,
-        shift: normalizeShift(entry.shift),
-        paymentType: normalizeText(entry.paymentType),
-        onlineVendor: normalizeText(entry.onlineVendor)
-      }));
+      const normalizedEntries = entries.map(entry => {
+        const paymentType = normalizeText(entry.paymentType);
+        return {
+          ...entry,
+          shift: normalizeShift(entry.shift),
+          paymentType: ACCOUNT_PAYMENT_TYPES.find(type => type.toLowerCase() === paymentType.toLowerCase()) || paymentType,
+          onlineVendor: normalizeText(entry.onlineVendor)
+        };
+      });
       const valid = normalizedEntries.filter(entry => {
         const amountValid = Number(entry.amount) >= 0;
         const shiftValid = SHIFTS.includes(entry.shift);
         const isOnlineVendorEntry = entry.paymentType === ONLINE_VENDOR_PAYMENT_TYPE;
         if (isOnlineVendorEntry) {
           return amountValid && entry.shift === 'Day' && !!entry.onlineVendor && configuredVendors.includes(entry.onlineVendor);
+        }
+        if (isAccountPaymentType(entry.paymentType)) {
+          return amountValid && shiftValid && entry.shift !== 'Day' && !entry.onlineVendor;
         }
         return amountValid && shiftValid && configuredTypes.includes(entry.paymentType) && (!entry.onlineVendor || configuredVendors.includes(entry.onlineVendor));
       });

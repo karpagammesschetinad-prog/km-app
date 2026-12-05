@@ -104,6 +104,150 @@ function showNotification(message, type = 'success') {
   el.addEventListener('hidden.bs.toast', () => el.remove());
 }
 
+/* ---------- Unsaved changes guard ---------- */
+const UNSAVED_FIELD_SELECTOR = 'input:not([type="hidden"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="file"]):not([type="search"]), select, textarea';
+const unsavedRoots = new Set();
+let unsavedSaveHandler = null;
+let unsavedBypass = false;
+
+function unsavedFieldValue(field) {
+  return field.type === 'checkbox' || field.type === 'radio' ? String(field.checked) : field.value;
+}
+
+function isUnsavedTrackedField(field) {
+  return field instanceof HTMLElement && field.matches(UNSAVED_FIELD_SELECTOR) &&
+    !field.closest('.modal, [data-unsaved-ignore]') &&
+    [...unsavedRoots].some(root => root.isConnected && root.contains(field));
+}
+
+// Pages register the containers holding editable data and the function that saves them.
+function trackUnsavedChanges(roots, { onSave } = {}) {
+  [].concat(roots).filter(Boolean).forEach(root => unsavedRoots.add(root));
+  if (onSave) unsavedSaveHandler = onSave;
+}
+
+function hasUnsavedChanges() {
+  return [...unsavedRoots].some(root => root.isConnected && root.querySelector('.unsaved-change'));
+}
+
+function markUnsavedChangesSaved(scope = null) {
+  const roots = scope ? [scope] : [...unsavedRoots];
+  roots.forEach(root => root.querySelectorAll('[data-unsaved-original]').forEach(field => {
+    field.dataset.unsavedOriginal = unsavedFieldValue(field);
+    field.classList.remove('unsaved-change');
+  }));
+}
+
+function rememberUnsavedBaseline(event) {
+  const field = event.target;
+  if (isUnsavedTrackedField(field) && !('unsavedOriginal' in field.dataset)) {
+    field.dataset.unsavedOriginal = unsavedFieldValue(field);
+  }
+}
+
+function refreshUnsavedField(event) {
+  const field = event.target;
+  if (!isUnsavedTrackedField(field) || !('unsavedOriginal' in field.dataset)) return;
+  field.classList.toggle('unsaved-change', unsavedFieldValue(field) !== field.dataset.unsavedOriginal);
+}
+
+document.addEventListener('focusin', rememberUnsavedBaseline, true);
+document.addEventListener('pointerdown', rememberUnsavedBaseline, true);
+document.addEventListener('input', refreshUnsavedField, true);
+document.addEventListener('change', refreshUnsavedField, true);
+
+function unsavedPromptElement() {
+  let el = document.getElementById('_unsavedChangesModal');
+  if (el) return el;
+  document.body.insertAdjacentHTML('beforeend', `
+    <div class="modal fade" id="_unsavedChangesModal" tabindex="-1" aria-labelledby="_unsavedChangesTitle" aria-hidden="true" data-bs-backdrop="static">
+      <div class="modal-dialog modal-dialog-centered"><div class="modal-content">
+        <div class="modal-header"><h5 class="modal-title" id="_unsavedChangesTitle"><i class="bi bi-exclamation-triangle-fill text-danger me-2"></i>Unsaved changes</h5><button type="button" class="btn-close" data-unsaved-action="stay" aria-label="Stay on this page"></button></div>
+        <div class="modal-body">You have unsaved changes (highlighted in red). Do you want to save them before continuing?</div>
+        <div class="modal-footer"><button type="button" class="btn btn-light" data-unsaved-action="stay">Stay</button><button type="button" class="btn btn-outline-danger" data-unsaved-action="discard">Discard changes</button><button type="button" class="btn btn-primary" data-unsaved-action="save"><i class="bi bi-check-lg me-1"></i>Save</button></div>
+      </div></div>
+    </div>`);
+  return document.getElementById('_unsavedChangesModal');
+}
+
+// Resolves true when it is safe to continue (nothing unsaved, saved, or discarded).
+function confirmUnsavedChanges() {
+  if (unsavedBypass || !hasUnsavedChanges()) return Promise.resolve(true);
+  const el = unsavedPromptElement();
+  const modal = bootstrap.Modal.getOrCreateInstance(el);
+  const buttons = el.querySelectorAll('[data-unsaved-action]');
+  el.querySelector('[data-unsaved-action="save"]').hidden = !unsavedSaveHandler;
+  return new Promise(resolve => {
+    let proceed = false;
+    const onClick = async event => {
+      const action = event.target.closest('[data-unsaved-action]')?.dataset.unsavedAction;
+      if (!action) return;
+      if (action === 'discard') {
+        markUnsavedChangesSaved();
+        proceed = true;
+      } else if (action === 'save') {
+        buttons.forEach(button => { button.disabled = true; });
+        try {
+          await unsavedSaveHandler();
+        } catch (err) {
+          showNotification('Save failed: ' + err.message, 'danger');
+        } finally {
+          buttons.forEach(button => { button.disabled = false; });
+        }
+        proceed = !hasUnsavedChanges();
+        if (!proceed) showNotification('Some changes could not be saved. Please review the highlighted fields.', 'warning');
+      }
+      modal.hide();
+    };
+    el.addEventListener('click', onClick);
+    el.addEventListener('hidden.bs.modal', () => {
+      el.removeEventListener('click', onClick);
+      resolve(proceed);
+    }, { once: true });
+    modal.show();
+  });
+}
+
+// Date/filter inputs marked with this guard revert and prompt before their change handlers run.
+function guardUnsavedChanges(input) {
+  input.dataset.unsavedGuard = input.value;
+  input.addEventListener('focus', () => { input.dataset.unsavedGuard = input.value; });
+}
+
+document.addEventListener('change', async event => {
+  const input = event.target;
+  if (!(input instanceof HTMLInputElement) || !('unsavedGuard' in input.dataset)) return;
+  const next = input.value;
+  const previous = input.dataset.unsavedGuard;
+  if (next === previous || !hasUnsavedChanges()) {
+    input.dataset.unsavedGuard = next;
+    return;
+  }
+  event.stopImmediatePropagation();
+  input.value = previous;
+  if (!(await confirmUnsavedChanges())) return;
+  input.value = next;
+  input.dataset.unsavedGuard = next;
+  input.dispatchEvent(new Event('change', { bubbles: true }));
+}, true);
+
+document.addEventListener('click', async event => {
+  if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+  const link = event.target.closest?.('a[href]');
+  const href = link?.getAttribute('href') || '';
+  if (!link || !href || href.startsWith('#') || href.startsWith('javascript:')) return;
+  if ((link.target && link.target !== '_self') || link.hasAttribute('download')) return;
+  if (!hasUnsavedChanges()) return;
+  event.preventDefault();
+  if (await confirmUnsavedChanges()) window.location.href = link.href;
+}, true);
+
+window.addEventListener('beforeunload', event => {
+  if (unsavedBypass || !hasUnsavedChanges()) return;
+  event.preventDefault();
+  event.returnValue = '';
+});
+
 /* ---------- API helper ---------- */
 async function api(method, path, body = null) {
   const opts = { method, headers: { 'Content-Type': 'application/json' } };
@@ -361,6 +505,7 @@ function setupIdleLogout() {
     idleLogoutTimer = setTimeout(async () => {
       clearInterval(idleWarningTimer);
       idleLogoutInProgress = true;
+      unsavedBypass = true;
       try { await fetch('/api/auth/logout', { method: 'POST' }); } catch (_) {}
       window.location.href = '/login.html?reason=timeout';
     }, idleTimeoutMinutes * 60 * 1000);
@@ -424,7 +569,10 @@ async function requireLogin() {
     settings.innerHTML = '<i class="bi bi-gear"></i>';
     div.prepend(settings);
     document.getElementById('btnLogout').addEventListener('click', async () => {
-      if (!confirm('Are you sure you want to logout?')) return;
+      const proceed = hasUnsavedChanges()
+        ? await confirmUnsavedChanges()
+        : confirm('Are you sure you want to logout?');
+      if (!proceed) return;
       await fetch('/api/auth/logout', { method: 'POST' });
       window.location.href = '/login.html';
     });
@@ -450,12 +598,25 @@ document.addEventListener('DOMContentLoaded', () => {
   const sidebar = document.getElementById('sidebar');
   const overlay = document.getElementById('sidebarOverlay');
 
-  btn?.addEventListener('click', () => {
-    sidebar?.classList.toggle('show');
-    overlay?.classList.toggle('show');
-  });
-  overlay?.addEventListener('click', () => {
-    sidebar?.classList.remove('show');
-    overlay?.classList.remove('show');
-  });
+  if (btn && sidebar && overlay) {
+    btn.setAttribute('aria-label', 'Toggle navigation');
+    btn.setAttribute('aria-controls', sidebar.id);
+    const setSidebarOpen = open => {
+      sidebar.classList.toggle('show', open);
+      overlay.classList.toggle('show', open);
+      btn.setAttribute('aria-expanded', String(open));
+    };
+    setSidebarOpen(false);
+    btn.addEventListener('click', () => setSidebarOpen(!sidebar.classList.contains('show')));
+    overlay.addEventListener('click', () => setSidebarOpen(false));
+    document.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && sidebar.classList.contains('show')) {
+        setSidebarOpen(false);
+        btn.focus();
+      }
+    });
+    window.matchMedia('(min-width: 992px)').addEventListener('change', event => {
+      if (event.matches) setSidebarOpen(false);
+    });
+  }
 });

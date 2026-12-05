@@ -5,6 +5,14 @@ let salesEntries = [];
 let salesExpensesByShift = {};
 const SHIFT_LABELS = ['Morning', 'Afternoon', 'Night'];
 const ONLINE_VENDOR_PAYMENT_TYPE = 'OnlineVendor';
+// Built-in per-shift account fields; must match config/salesPaymentTypes.js on the server.
+const ACCOUNT_PAYMENT_TYPES = [
+  { type: 'Direct Transfer', label: 'Direct transfer to account' },
+  { type: 'Pay Later', label: 'Pay later (account)' }
+];
+const PAY_LATER_PAYMENT_TYPE = 'Pay Later';
+const isPayLaterType = type => String(type || '').trim().toLowerCase() === PAY_LATER_PAYMENT_TYPE.toLowerCase();
+const isAccountPaymentType = type => ACCOUNT_PAYMENT_TYPES.some(item => item.type.toLowerCase() === String(type || '').trim().toLowerCase());
 const normalizeShift = shift => {
   const value = String(shift || '').trim().toLowerCase();
   if (value === 'dinner') return 'Night';
@@ -25,16 +33,24 @@ let paymentTypeHistoryModal = null;
 function calculateRemainingSales(entries) {
   return (entries || []).reduce((total, entry) => {
     const amount = Number(entry.amount) || 0;
+    // Pay later is receivable, not money remaining in hand.
+    if (isPayLaterType(entry.paymentType)) return total;
     return total + (entry.paymentType?.toLowerCase() === 'cash'
       ? amount - (Number(salesExpensesByShift[entry.shift]) || 0)
       : amount);
   }, 0);
 }
 
+function calculatePayLaterSales(entries) {
+  return (entries || []).filter(entry => isPayLaterType(entry.paymentType)).reduce((total, entry) => total + (Number(entry.amount) || 0), 0);
+}
+
 function renderPaymentTypeSummary(targetEl, entries, shiftExpenses = {}) {
   if (!targetEl) return;
-  const paymentTypes = ['Cash', ...salesConfig.paymentTypes.filter(type => type.toLowerCase() !== 'cash')];
+  const paymentTypes = ['Cash', ...salesConfig.paymentTypes.filter(type => type.toLowerCase() !== 'cash' && !isAccountPaymentType(type))];
   if (salesConfig.onlineVendors.length && !paymentTypes.includes(ONLINE_VENDOR_PAYMENT_TYPE)) paymentTypes.push(ONLINE_VENDOR_PAYMENT_TYPE);
+  paymentTypes.push(...ACCOUNT_PAYMENT_TYPES.map(item => item.type));
+  const isOtherPayment = type => type !== 'Cash' && !isPayLaterType(type);
   const shifts = [...SHIFT_LABELS, ...(entries || []).some(entry => entry.shift === 'Day') ? ['Day Online'] : []];
   const getShift = entry => entry.shift === 'Day' ? 'Day Online' : entry.shift;
   const values = new Map(shifts.map(shift => [shift, new Map(paymentTypes.map(type => [type, 0]))]));
@@ -55,17 +71,18 @@ function renderPaymentTypeSummary(targetEl, entries, shiftExpenses = {}) {
     const cashPayment = row.get('Cash');
     const cashRemaining = shift === 'Day Online' ? 0 : cashPayment - expenses;
     const otherPayments = [...row.entries()]
-      .filter(([paymentType]) => paymentType !== 'Cash')
+      .filter(([paymentType]) => isOtherPayment(paymentType))
       .reduce((sum, [, amount]) => sum + amount, 0);
+    const payLater = row.get(PAY_LATER_PAYMENT_TYPE) || 0;
     const remaining = cashRemaining + otherPayments;
-    const total = cashPayment + otherPayments;
+    const total = cashPayment + otherPayments + payLater;
     totalExpenses += expenses;
     totalRemaining += remaining;
     grandTotal += total;
     totals.set('Cash', totals.get('Cash') + cashPayment);
     paymentTypes.filter(type => type !== 'Cash').forEach(type => totals.set(type, totals.get(type) + row.get(type)));
     return `<tr><td data-label="Shift" class="fw-semibold">${shift}</td><td data-label="Cash Payment">${formatCurrency(cashPayment)}</td>${paymentTypes.filter(type => type !== 'Cash').map(type => `<td data-label="${type}">${formatCurrency(row.get(type))}</td>`).join('')}<td data-label="Cash Remaining">${formatCurrency(cashRemaining)}</td><td data-label="Other Payments">${formatCurrency(otherPayments)}</td><td data-label="Total Remaining">${formatCurrency(remaining)}</td><td data-label="Expenses">${formatCurrency(expenses)}</td><td data-label="Total Sales" class="text-success fw-semibold">${formatCurrency(total)}</td></tr>`;
-  }).join('') + `<tr class="sales-total-row"><td data-label="Shift" class="fw-semibold">Total</td><td data-label="Cash Payment">${formatCurrency(totals.get('Cash'))}</td>${paymentTypes.filter(type => type !== 'Cash').map(type => `<td data-label="${type}">${formatCurrency(totals.get(type))}</td>`).join('')}<td data-label="Cash Remaining">${formatCurrency((totals.get('Cash') || 0) - totalExpenses)}</td><td data-label="Other Payments">${formatCurrency(paymentTypes.filter(type => type !== 'Cash').reduce((sum, type) => sum + totals.get(type), 0))}</td><td data-label="Total Remaining">${formatCurrency(totalRemaining)}</td><td data-label="Expenses">${formatCurrency(totalExpenses)}</td><td data-label="Total Sales" class="text-success fw-semibold">${formatCurrency(grandTotal)}</td></tr>`;
+  }).join('') + `<tr class="sales-total-row"><td data-label="Shift" class="fw-semibold">Total</td><td data-label="Cash Payment">${formatCurrency(totals.get('Cash'))}</td>${paymentTypes.filter(type => type !== 'Cash').map(type => `<td data-label="${type}">${formatCurrency(totals.get(type))}</td>`).join('')}<td data-label="Cash Remaining">${formatCurrency((totals.get('Cash') || 0) - totalExpenses)}</td><td data-label="Other Payments">${formatCurrency(paymentTypes.filter(isOtherPayment).reduce((sum, type) => sum + totals.get(type), 0))}</td><td data-label="Total Remaining">${formatCurrency(totalRemaining)}</td><td data-label="Expenses">${formatCurrency(totalExpenses)}</td><td data-label="Total Sales" class="text-success fw-semibold">${formatCurrency(grandTotal)}</td></tr>`;
 }
 
 function renderShiftSummaryRows(targetEl, shiftExpenses, remainingByShift, dayOnlineTotal = 0) {
@@ -107,7 +124,7 @@ function ensurePaymentTypeHistoryUI() {
 async function populatePaymentTypeHistoryOptions() {
   const select = document.getElementById('historyPaymentType');
   if (!select) return;
-  const options = [...salesConfig.paymentTypes];
+  const options = [...salesConfig.paymentTypes.filter(type => !isAccountPaymentType(type)), ...ACCOUNT_PAYMENT_TYPES.map(item => item.type)];
   if (!options.includes(ONLINE_VENDOR_PAYMENT_TYPE)) options.push(ONLINE_VENDOR_PAYMENT_TYPE);
   const current = select.value;
   select.innerHTML = options.map(type => `<option value="${type}">${type}</option>`).join('');
@@ -168,12 +185,15 @@ document.addEventListener('DOMContentLoaded', async () => {
     await loadSales();
     if (superUser) await loadSummary();
   });
+  guardUnsavedChanges(dateInput);
+  trackUnsavedChanges(document.getElementById('salesShiftCards'), { onSave: saveSales });
   document.getElementById('saveSales')?.addEventListener('click', saveSales);
   if (!superUser) {
     document.getElementById('superSummaryRow')?.remove();
   }
   await loadSales();
   if (superUser) await loadSummary();
+  if (typeof initEventOrders === 'function') initEventOrders();
 });
 
 async function loadSales() {
@@ -205,7 +225,7 @@ async function loadSalesConfiguration() {
 function renderSalesShiftCards() {
   const container = document.getElementById('salesShiftCards');
   if (!container) return;
-  const otherTypes = salesConfig.paymentTypes.filter(type => type.toLowerCase() !== 'cash');
+  const otherTypes = salesConfig.paymentTypes.filter(type => type.toLowerCase() !== 'cash' && !isAccountPaymentType(type));
   container.innerHTML = SHIFT_LABELS.map(shift => {
     const cash = salesEntries.find(entry => entry.shift === shift && entry.paymentType.toLowerCase() === 'cash') || {};
     const expense = Number(salesExpensesByShift[shift]) || 0;
@@ -213,11 +233,31 @@ function renderSalesShiftCards() {
       const entry = salesEntries.find(item => item.shift === shift && item.paymentType === type) || {};
       return `<div class="mb-2"><label class="form-label">${type}</label><input type="number" class="form-control sales-entry-value" data-shift="${shift}" data-payment-type="${type}" min="0" step="0.01" placeholder="0" value="${entry.amount || ''}"></div>`;
     }).join('');
-    return `<div class="col-12 col-md-4"><section class="card-panel sales-shift-card"><div class="card-panel-header"><h6 class="card-panel-title">${shift} Sales</h6><span class="badge bg-warning-subtle text-warning">Expense: ${formatCurrency(expense)}</span></div><div class="card-panel-body"><label class="form-label">Total Cash Payment</label><input type="number" class="form-control sales-entry-value" data-shift="${shift}" data-payment-type="Cash" data-cash-expense="${expense}" min="0" step="0.01" placeholder="0" value="${cash.amount || ''}"><div class="sales-entry-after-expense text-muted small mt-1">After expenses: ${formatCurrency((Number(cash.amount) || 0) - expense)}</div><div class="mt-3 pt-2 border-top"><div class="small fw-semibold text-muted mb-2">Other Payment Types</div>${otherFields || '<div class="small text-muted">No other payment types configured.</div>'}</div><div class="sales-shift-total mt-3 pt-2 border-top" data-shift-total="${shift}"></div></div></section></div>`;
+    const accountFields = ACCOUNT_PAYMENT_TYPES.map(({ type, label }) => {
+      const entry = salesEntries.find(item => item.shift === shift && item.paymentType?.toLowerCase() === type.toLowerCase()) || {};
+      const id = `sales-${shift}-${type.replace(/\s+/g, '-')}`.toLowerCase();
+      const shown = Number(entry.amount) > 0;
+      return `<div class="mb-2 sales-account-field" data-account-field="${id}"${shown ? '' : ' hidden'}><label class="form-label" for="${id}">${label}</label><input type="number" id="${id}" class="form-control sales-entry-value" data-shift="${shift}" data-payment-type="${type}" min="0" step="0.01" placeholder="0" value="${entry.amount || ''}"></div>`;
+    }).join('');
+    const accountButtons = ACCOUNT_PAYMENT_TYPES.map(({ type, label }) => {
+      const id = `sales-${shift}-${type.replace(/\s+/g, '-')}`.toLowerCase();
+      const entry = salesEntries.find(item => item.shift === shift && item.paymentType?.toLowerCase() === type.toLowerCase()) || {};
+      return `<button type="button" class="btn btn-sm btn-outline-secondary" data-add-account-field="${id}"${Number(entry.amount) > 0 ? ' hidden' : ''}><i class="bi bi-plus-lg me-1"></i>${label}</button>`;
+    }).join('');
+    return `<div class="col-12 col-md-4"><section class="card-panel sales-shift-card"><div class="card-panel-header"><h6 class="card-panel-title">${shift} Sales</h6><span class="badge bg-warning-subtle text-warning">Expense: ${formatCurrency(expense)}</span></div><div class="card-panel-body"><label class="form-label">Total Cash Payment</label><input type="number" class="form-control sales-entry-value" data-shift="${shift}" data-payment-type="Cash" data-cash-expense="${expense}" min="0" step="0.01" placeholder="0" value="${cash.amount || ''}"><div class="sales-entry-after-expense text-muted small mt-1">After expenses: ${formatCurrency((Number(cash.amount) || 0) - expense)}</div><div class="mt-3 pt-2 border-top"><div class="small fw-semibold text-muted mb-2">Other Payment Types</div>${otherFields || '<div class="small text-muted">No other payment types configured.</div>'}</div><div class="mt-3 pt-2 border-top"><div class="small fw-semibold text-muted mb-2">Account <span class="fw-normal">(optional)</span></div>${accountFields}<div class="d-flex flex-wrap gap-2">${accountButtons}</div></div><div class="sales-shift-total mt-3 pt-2 border-top" data-shift-total="${shift}"></div></div></section></div>`;
   }).join('');
   container.querySelectorAll('.sales-entry-value').forEach(input => input.addEventListener('input', updateCashierTotal));
+  container.querySelectorAll('[data-add-account-field]').forEach(button => button.addEventListener('click', () => showAccountField(container, button)));
   renderOnlineVendorCard(container);
   refreshSalesShiftTotals();
+}
+
+function showAccountField(container, button) {
+  const field = container.querySelector(`[data-account-field="${button.dataset.addAccountField}"]`);
+  if (!field) return;
+  field.hidden = false;
+  button.hidden = true;
+  field.querySelector('input')?.focus();
 }
 
 // Online vendor sales are not tied to a shift; the API stores them against the "Day" shift.
@@ -267,7 +307,7 @@ async function loadSummary() {
     ]);
     const entryRowsForDate = entryRows.filter(row => row.date === date).map(row => ({ ...row, shift: normalizeShift(row.shift) }));
     const remainingSales = calculateRemainingSales(entryRowsForDate);
-    const totalSales = data.summary.expenseTotal + remainingSales;
+    const totalSales = data.summary.expenseTotal + remainingSales + calculatePayLaterSales(entryRowsForDate);
     document.getElementById('summarySales').textContent = formatCurrency(totalSales);
     document.getElementById('summaryExpenses').textContent = formatCurrency(data.summary.expenseTotal);
     document.getElementById('summaryRemaining').textContent = formatCurrency(remainingSales);

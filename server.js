@@ -13,6 +13,8 @@ const PORT = process.env.PORT || 3000;
 const HOST = process.env.HOST || '0.0.0.0';
 
 app.use(cors({ credentials: true, origin: true }));
+// Event orders carry a compressed bill image; parsed here before the default 100kb parser.
+app.use('/api/event-orders', express.json({ limit: '8mb' }));
 app.use(express.json());
 app.use(session({
   secret: process.env.SESSION_SECRET || 'biztracker-secret-2024',
@@ -82,6 +84,7 @@ app.use('/api/expenses', require('./routes/expenses'));
 app.use('/api/consumption', require('./routes/consumption'));
 app.use('/api/sales', require('./routes/sales'));
 app.use('/api/sales-entries', require('./routes/salesEntries'));
+app.use('/api/event-orders', require('./routes/eventOrders'));
 app.use('/api/employees', require('./routes/employees'));
 app.use('/api/salaries', require('./routes/salaries'));
 app.use('/api/categories', require('./routes/categories'));

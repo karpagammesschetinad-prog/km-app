@@ -21,7 +21,9 @@ async function createPage(showPicker) {
     },
     requireLogin: async () => ({}),
     canAccess: () => true,
-    isSuperUser: () => true
+    isSuperUser: () => true,
+    guardUnsavedChanges: () => {},
+    trackUnsavedChanges: () => {}
   });
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../public/js/sales.js'), 'utf8'), context);
   vm.runInContext(`

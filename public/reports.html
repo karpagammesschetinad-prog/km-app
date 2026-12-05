@@ -90,9 +90,11 @@
         <table class="table mobile-grid-table mb-0" id="plTable">
           <thead><tr>
             <th>Date</th>
-            <th class="text-end" data-formula-column="salesTotal" data-toggle-group="sales" role="button" title="Show cash and online split" style="cursor:pointer;white-space:nowrap">Sales <i class="bi bi-plus-square ms-1 small"></i></th>
+            <th class="text-end" data-formula-column="salesTotal" data-toggle-group="sales" role="button" title="Show cash, online and pay later split" style="cursor:pointer;white-space:nowrap">Sales <i class="bi bi-plus-square ms-1 small"></i></th>
             <th class="text-end d-none" data-col-group="sales">Cash</th>
             <th class="text-end d-none" data-col-group="sales">Online</th>
+            <th class="text-end d-none" data-col-group="sales">Pay Later</th>
+            <th class="text-end d-none" data-col-group="sales">Event</th>
             <th class="text-end" data-formula-column="expensesTotal" data-toggle-group="expenses" role="button" title="Show workflow expense split" style="cursor:pointer;white-space:nowrap">Expenses <i class="bi bi-plus-square ms-1 small"></i></th>
             <th class="text-end d-none" data-col-group="expenses">Day / Sale</th>
             <th class="text-end d-none" data-col-group="expenses">Day / Online</th>
@@ -151,6 +153,6 @@
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
 <script src="/js/main.js"></script>
-<script src="/js/reports.js"></script>
+<script src="/js/reports.js?v=event-orders-1"></script>
 </body>
 </html>
