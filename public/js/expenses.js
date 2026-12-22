@@ -9,7 +9,10 @@ let allUnpaidQuantities = [];
 let pendingUnpaidLinks = new Map();
 let pendingRejectDate = null;
 let pendingRejectMode = 'Daily';
+let pendingRejectExpenseId = null;
 let editingOccasionalExpenseId = null;
+let occasionalModalQuantityDrafts = new Map();
+let occasionalModalQuantityKey = '';
 let onSpotEntriesForDate = [];
 let datePickerMonth = new Date(new Date().getFullYear(), new Date().getMonth(), 1);
 let expenseEmployees = [];
@@ -627,12 +630,12 @@ function linkedQuantityInputHtml(quantity) {
   return `<div class="quantity-linked"><div class="quantity-field quantity-field-name"><span>Item</span><div class="quantity-item-name">${escapeHtml(quantity.name)}</div></div><label class="quantity-field quantity-field-amount"><span>Quantity</span><input type="number" class="form-control form-control-sm" value="${escapeHtml(quantity.amount)}" readonly disabled></label><div class="quantity-field quantity-field-unit"><span>Unit</span><div class="quantity-unit">${escapeHtml(quantity.unit)}</div></div></div>`;
 }
 
-function prefillOnSpotUnitPrice(group) {
+function prefillOnSpotUnitPrice(group, priceContext = {}) {
   const name = group?.querySelector('.expense-quantity-name')?.value.trim();
   const unit = group?.querySelector('.expense-quantity-unit')?.value || '';
   const price = group?.querySelector('.expense-quantity-price');
   if (!name || !unit || !price || price.value) return;
-  const previous = previousUnitPrice({ name, unit, date: getSelectedExpenseDate() });
+  const previous = previousUnitPrice({ name, unit, date: getSelectedExpenseDate(), ...priceContext });
   if (previous) price.value = String(previous);
 }
 
@@ -743,6 +746,17 @@ document.addEventListener('DOMContentLoaded', async () => {
     const button = event.target.closest('.choose-category-quantities');
     if (button && !button.disabled) openQuantityPicker(button.closest('tr'));
   });
+  document.addEventListener('click', async event => {
+    const button = event.target.closest('[data-occasional-approval]');
+    if (!button || button.disabled) return;
+    button.disabled = true;
+    try {
+      if (button.dataset.occasionalApproval === 'approve') await approveOccasionalExpense(button.dataset.expenseId);
+      else if (button.dataset.occasionalApproval === 'reject') await openOccasionalRejectModal(button.dataset.expenseId);
+    } finally {
+      button.disabled = false;
+    }
+  });
   document.getElementById('btnApplyQuantityPicker')?.addEventListener('click', applyQuantityPicker);
   document.getElementById('btnClearQuantityPicker')?.addEventListener('click', clearQuantityPickerSelection);
   document.getElementById('quantityPickerSearch')?.addEventListener('input', event => {
@@ -776,6 +790,25 @@ document.addEventListener('DOMContentLoaded', async () => {
   document.getElementById('btnOccasionalExpense').style.display = canAccess('expenses', 'add') ? '' : 'none';
   document.getElementById('btnOccasionalExpense').addEventListener('click', openOccasionalExpenseModal);
   document.getElementById('occasionalExpenseType').addEventListener('change', populateOccasionalCategories);
+  document.getElementById('occasionalExpenseCategory').addEventListener('change', renderOccasionalModalQuantities);
+  document.getElementById('btnAddOccasionalModalQuantity').addEventListener('click', addOccasionalModalQuantity);
+  document.getElementById('occasionalModalQuantities').addEventListener('change', event => {
+    if (!event.target.matches('.modal-quantity-select')) return;
+    const field = event.target.closest('.modal-configured-quantity').querySelector('.configured-quantity-field');
+    field.hidden = !event.target.checked;
+    field.querySelectorAll('input, select').forEach(input => { input.disabled = !event.target.checked; });
+  });
+  document.getElementById('occasionalModalQuantities').addEventListener('input', event => {
+    const group = event.target.closest('.quantity-price-group');
+    if (!group) return;
+    if (event.target.matches('.expense-quantity-name, .expense-quantity-unit')) prefillOnSpotUnitPrice(group, {
+      typeId: document.getElementById('occasionalExpenseType').value,
+      category: document.getElementById('occasionalExpenseCategory').value,
+      date: document.getElementById('occasionalExpenseDate').value,
+      excludeExpenseId: editingOccasionalExpenseId
+    });
+    updateQuantityValue(group, event.target);
+  });
   document.getElementById('btnSaveOccasionalExpense').addEventListener('click', saveOccasionalExpense);
 
   // Hide add form if no add sub-permission
@@ -940,6 +973,8 @@ function openOccasionalExpenseModal() {
   form.reset();
   document.getElementById('occasionalExpenseAmount').value = '0';
   editingOccasionalExpenseId = null;
+  occasionalModalQuantityDrafts = new Map();
+  occasionalModalQuantityKey = '';
   document.getElementById('occasionalExpenseModalTitle').textContent = 'Add Occasional / Online Expense';
   document.getElementById('btnSaveOccasionalExpense').innerHTML = '<i class="bi bi-check-lg me-1"></i>Save Expense';
   const selectedDate = getSelectedExpenseDate();
@@ -960,6 +995,67 @@ function populateOccasionalCategories() {
     .filter(category => category.status === 'Active' && category.typeId === typeId)
     .sort((first, second) => first.sortOrder - second.sortOrder)
     .map(category => `<option value="${escapeHtml(category.name)}">${escapeHtml(category.name)}</option>`).join('');
+  renderOccasionalModalQuantities();
+}
+
+function collectOccasionalModalQuantities(root, includeHidden = false, typeId = document.getElementById('occasionalExpenseType').value) {
+  if (!root) return [];
+  return [...root.querySelectorAll('.occasional-tab-quantity, .occasional-onspot-quantity')].filter(input =>
+    includeHidden || !input.closest('.configured-quantity-field')?.hidden
+  ).map(input => {
+    const custom = input.closest('.onspot-quantity');
+    const name = custom ? custom.querySelector('.expense-quantity-name').value.trim() : input.dataset.name;
+    return {
+      quantityCategoryId: input.dataset.quantityCategoryId || `onspot:${typeId}:${name}`,
+      name, unit: custom ? custom.querySelector('.expense-quantity-unit').value : input.dataset.unit,
+      amount: input.value,
+      unitPrice: input.closest('.quantity-price-group')?.querySelector('.expense-quantity-price')?.value || '',
+      totalAmount: input.closest('.quantity-price-group')?.querySelector('.expense-quantity-total')?.value || ''
+    };
+  });
+}
+
+function renderOccasionalModalQuantities() {
+  const root = document.getElementById('occasionalModalQuantities');
+  if (!root) return;
+  if (occasionalModalQuantityKey) {
+    occasionalModalQuantityDrafts.set(occasionalModalQuantityKey, {
+      quantities: collectOccasionalModalQuantities(root, true, JSON.parse(occasionalModalQuantityKey)[0]),
+      selected: [...root.querySelectorAll('.modal-quantity-select:checked')].map(input => input.value)
+    });
+  }
+  const typeId = document.getElementById('occasionalExpenseType').value;
+  const categoryName = document.getElementById('occasionalExpenseCategory').value;
+  occasionalModalQuantityKey = typeId && categoryName ? JSON.stringify([typeId, categoryName]) : '';
+  const addButton = document.getElementById('btnAddOccasionalModalQuantity');
+  if (addButton) addButton.disabled = !occasionalModalQuantityKey;
+  if (!occasionalModalQuantityKey) {
+    root.innerHTML = '<div class="text-muted small">Select a category to enter quantities.</div>';
+    return;
+  }
+  const category = allCategories.find(item => item.typeId === typeId && item.name === categoryName);
+  const definitions = category ? allQuantityCategories.filter(item => item.categoryId === category.id) : [];
+  const editing = allExpenses.find(item => item.id === editingOccasionalExpenseId);
+  const draft = occasionalModalQuantityDrafts.get(occasionalModalQuantityKey);
+  const saved = draft ? draft.quantities : editing && editing.typeId === typeId && editing.category === categoryName
+    ? allExpenseQuantities.filter(item => item.expenseId === editing.id && !item.sourceReceiptId) : [];
+  const selected = draft ? new Set(draft.selected) : new Set(saved.filter(item => Number(item.amount) > 0).map(item => item.quantityCategoryId));
+  const date = document.getElementById('occasionalExpenseDate').value;
+  const fields = definitions.map(quantity => {
+    const entry = saved.find(item => item.quantityCategoryId === quantity.id);
+    const amount = entry ? entry.amount : (quantity.defaultQuantity ?? '');
+    const price = entry ? entry.unitPrice : previousUnitPrice({ quantityCategoryId: quantity.id, name: quantity.name, unit: quantity.unit, typeId, category: categoryName, date, excludeExpenseId: editingOccasionalExpenseId });
+    const checked = !category.handpickQuantities || selected.has(quantity.id);
+    return `<div class="modal-configured-quantity mb-2">${category.handpickQuantities ? `<label class="form-check"><input type="checkbox" class="form-check-input modal-quantity-select" value="${escapeHtml(quantity.id)}"${checked ? ' checked' : ''}>${escapeHtml(quantity.name)} (${escapeHtml(quantity.unit)})</label>` : ''}<div class="quantity-price-group configured-quantity-field"${checked ? '' : ' hidden'}><div class="quantity-field quantity-field-name"><span>Item</span><div class="quantity-item-name">${escapeHtml(quantity.name)}</div></div><label class="quantity-field quantity-field-amount"><span>Quantity</span><input type="number" class="form-control form-control-sm occasional-tab-quantity" data-quantity-category-id="${escapeHtml(quantity.id)}" data-name="${escapeHtml(quantity.name)}" data-unit="${escapeHtml(quantity.unit)}" min="0" step="0.01" value="${escapeHtml(amount)}"></label><div class="quantity-field quantity-field-unit"><span>Unit</span><div class="quantity-unit">${escapeHtml(quantity.unit)}</div></div>${quantityPriceInputHtml(price, false, entry?.totalAmount ?? '')}</div></div>`;
+  }).join('');
+  const custom = saved.filter(item => !definitions.some(definition => definition.id === item.quantityCategoryId));
+  root.innerHTML = fields + `<div class="occasional-modal-custom-quantities">${custom.map(item => onSpotQuantityInput(item, 'occasional-onspot-quantity', { typeId, category: categoryName, date, excludeExpenseId: editingOccasionalExpenseId, preserveBlankPrice: true })).join('')}</div>`;
+  root.querySelectorAll('.configured-quantity-field[hidden] input, .configured-quantity-field[hidden] select').forEach(input => { input.disabled = true; });
+}
+
+function addOccasionalModalQuantity() {
+  const root = document.getElementById('occasionalModalQuantities');
+  root?.querySelector('.occasional-modal-custom-quantities')?.insertAdjacentHTML('beforeend', onSpotQuantityInput({}, 'occasional-onspot-quantity'));
 }
 
 async function saveOccasionalExpense() {
@@ -974,6 +1070,12 @@ async function saveOccasionalExpense() {
     showNotification('Payment pending is not enabled for this category. Enter the amount paid.', 'warning');
     return;
   }
+  const quantityRoot = document.getElementById('occasionalModalQuantities');
+  const quantities = quantityRoot ? collectOccasionalModalQuantities(quantityRoot) : null;
+  if (quantities?.some(item => Number(item.amount) > 0 && !item.name)) {
+    showNotification('Enter an item name for each quantity.', 'warning');
+    return;
+  }
   const button = document.getElementById('btnSaveOccasionalExpense');
   button.disabled = true;
   try {
@@ -984,6 +1086,7 @@ async function saveOccasionalExpense() {
       amount,
       remarks: document.getElementById('occasionalExpenseRemarks').value.trim()
     };
+    if (quantities) payload.quantities = quantities.filter(item => item.name && Number(item.amount) > 0);
     await api(editingOccasionalExpenseId ? 'PUT' : 'POST', editingOccasionalExpenseId ? `/expenses/occasional/${editingOccasionalExpenseId}` : '/expenses/occasional', payload);
     bootstrap.Modal.getInstance(document.getElementById('occasionalExpenseModal')).hide();
     showNotification(editingOccasionalExpenseId ? 'Occasional / Online expense updated.' : 'Occasional / Online expense saved.');
@@ -1036,7 +1139,7 @@ function restoreFormUiState(state) {
     const row = document.createElement('div');
     row.className = 'expense-category-row onspot-row d-flex align-items-center gap-3 py-2';
     row.innerHTML = '<input type="text" class="form-control onspot-name flex-grow-1" data-type="' + item.type + '" placeholder="On-spot category" value="' + escapeHtml(item.name) + '"><span class="expense-row-status"></span>' +
-      '<div class="input-group expense-amount-input"><span class="input-group-text fw-semibold">&#8377;</span><input type="number" class="form-control cat-amount" data-category="" data-type="' + item.type + '" data-onspot="true" min="0" step="0.01" placeholder="0" value="' + escapeHtml(item.amount) + '" oninput="updateTotal()"></div>';
+      '<div class="input-group expense-amount-input"><span class="input-group-text fw-semibold">&#8377;</span><input type="number" class="form-control cat-amount" data-category="" data-type="' + item.type + '" data-onspot="true" min="0" step="0.01" placeholder="0" value="' + escapeHtml(item.amount) + '"></div>';
     actions.parentNode.insertBefore(row, actions);
   });
   updateTotal();
@@ -1111,6 +1214,16 @@ function renderPendingOccasionalExpenses(typeNames, canEdit) {
   }).join('');
 }
 
+function occasionalApprovalButtons(expense) {
+  if (!isSuperUser()) return '';
+  const id = escapeHtml(expense.id);
+  const approve = expense.approvalStatus === 'Pending' && !isPendingOccasionalPayment(expense)
+    ? `<button type="button" class="btn btn-sm btn-success btn-action me-1" data-occasional-approval="approve" data-expense-id="${id}" title="Approve expense" aria-label="Approve expense"><i class="bi bi-check-lg"></i></button>` : '';
+  const reject = ['Pending', 'Approved', 'AutoApproved'].includes(expense.approvalStatus)
+    ? `<button type="button" class="btn btn-sm btn-danger btn-action me-1" data-occasional-approval="reject" data-expense-id="${id}" title="Reject expense" aria-label="Reject expense"><i class="bi bi-x-lg"></i></button>` : '';
+  return approve + reject;
+}
+
 function renderOccasionalExpenses() {
   const body = document.getElementById('occasionalExpenseBody');
   if (!body) return;
@@ -1118,7 +1231,20 @@ function renderOccasionalExpenses() {
   const dateLabel = document.getElementById('occasionalExpensesDateLabel');
   if (dateLabel) dateLabel.textContent = `— ${formatDate(selectedDate)}`;
   const typeNames = new Map(allCategoryTypes.map(type => [type.id, type.displayText || type.name]));
-  const entries = allExpenses.filter(expense => isOccasionalWorkflow(expense.mode) && expense.date === selectedDate);
+  const entriesById = new Map();
+  allExpenses
+    .filter(expense => isOccasionalWorkflow(expense.mode) && expense.date === selectedDate)
+    .forEach(expense => {
+      const existing = entriesById.get(expense.id);
+      if (!existing) {
+        entriesById.set(expense.id, expense);
+        return;
+      }
+      const expenseTime = new Date(expense.updatedAt || expense.createdAt).getTime() || 0;
+      const existingTime = new Date(existing.updatedAt || existing.createdAt).getTime() || 0;
+      if (expenseTime >= existingTime) entriesById.set(expense.id, expense);
+    });
+  const entries = [...entriesById.values()];
   const occasionalTotal = entries.reduce((sum, expense) => sum + (parseFloat(expense.amount) || 0), 0);
   const occasionalTotalEl = document.getElementById('occasionalExpensesTotal');
   if (occasionalTotalEl) occasionalTotalEl.textContent = formatCurrency(occasionalTotal);
@@ -1127,7 +1253,7 @@ function renderOccasionalExpenses() {
   body.innerHTML = entries.length ? entries.map(expense => {
     const quantities = occasionalQuantityHtml(expense, canEdit, selectedDate);
     return `<tr class="occasional-expense-row" data-occasional-expense-id="${expense.id}" data-picker-key="${escapeHtml(quantities.pickerKey)}" data-picker-category="${escapeHtml(expense.category)}" data-expense-amount="${parseFloat(expense.amount) || 0}">
-    <td data-label="Date">${formatDate(expense.date)}</td><td data-label="Category" class="fw-semibold">${escapeHtml(expense.category)}${pendingSlotHtml(expense.typeId, expense.category)}<span class="expense-row-status">${occasionalRowStatusHtml(expense)}</span>${quantities.overview}${quantities.editor}</td><td data-label="Type">${escapeHtml(typeNames.get(expense.typeId) || 'Unknown')}</td><td data-label="Remarks" class="text-muted">${escapeHtml(expense.description || '—')}</td><td data-label="Amount" class="text-end fw-semibold">${formatCurrency(expense.amount)}</td><td data-label="Status">${approvalStatusBadge(expense.approvalStatus)}${expense.approvedBy ? `<div class="text-muted" style="font-size:.75rem">approved by ${escapeHtml(expense.approvedBy)}${expense.approvedAt ? ` · ${formatDate(expense.approvedAt)}` : ''}</div>` : ''}</td><td data-label="Actions" class="text-center">${canEdit && expense.approvalStatus !== 'Approved' && expense.approvalStatus !== 'AutoApproved' ? `<button type="button" class="btn btn-sm btn-outline-secondary btn-action me-1" title="Edit occasional / online expense" onclick="editOccasionalExpense('${expense.id}')"><i class="bi bi-pencil"></i></button><button type="button" class="btn btn-sm btn-outline-danger btn-action" title="Delete occasional / online expense" onclick="deleteOccasionalExpense('${expense.id}')"><i class="bi bi-trash"></i></button>` : ''}</td>
+    <td data-label="Date">${formatDate(expense.date)}</td><td data-label="Category" class="fw-semibold">${escapeHtml(expense.category)}${pendingSlotHtml(expense.typeId, expense.category)}<span class="expense-row-status">${occasionalRowStatusHtml(expense)}</span>${quantities.overview}${quantities.editor}</td><td data-label="Type">${escapeHtml(typeNames.get(expense.typeId) || 'Unknown')}</td><td data-label="Remarks" class="text-muted">${escapeHtml(expense.description || '—')}</td><td data-label="Amount" class="text-end fw-semibold">${formatCurrency(expense.amount)}</td><td data-label="Status">${approvalStatusBadge(expense.approvalStatus)}${expense.approvedBy ? `<div class="text-muted" style="font-size:.75rem">approved by ${escapeHtml(expense.approvedBy)}${expense.approvedAt ? ` · ${formatDate(expense.approvedAt)}` : ''}</div>` : ''}</td><td data-label="Actions" class="text-center">${occasionalApprovalButtons(expense)}${canEdit && expense.approvalStatus !== 'Approved' && expense.approvalStatus !== 'AutoApproved' ? `<button type="button" class="btn btn-sm btn-outline-secondary btn-action me-1" title="Edit occasional / online expense" onclick="editOccasionalExpense('${expense.id}')"><i class="bi bi-pencil"></i></button><button type="button" class="btn btn-sm btn-outline-danger btn-action" title="Delete occasional / online expense" onclick="deleteOccasionalExpense('${expense.id}')"><i class="bi bi-trash"></i></button>` : ''}</td>
   </tr>`;
   }).join('') : emptyRow(7, 'No occasional / online expenses recorded for this date.');
   refreshQuantityValues(body);
@@ -1239,6 +1365,8 @@ function editOccasionalExpense(id) {
   const expense = allExpenses.find(entry => entry.id === id && isOccasionalWorkflow(entry.mode));
   if (!expense) return;
   editingOccasionalExpenseId = id;
+  occasionalModalQuantityDrafts = new Map();
+  occasionalModalQuantityKey = '';
   document.getElementById('occasionalExpenseModalTitle').textContent = 'Edit Occasional / Online Expense';
   document.getElementById('occasionalExpenseDate').value = expense.date;
   const typeSelect = document.getElementById('occasionalExpenseType');
@@ -1248,6 +1376,7 @@ function editOccasionalExpense(id) {
   typeSelect.value = expense.typeId;
   populateOccasionalCategories();
   document.getElementById('occasionalExpenseCategory').value = expense.category;
+  renderOccasionalModalQuantities();
   document.getElementById('occasionalExpenseAmount').value = expense.amount;
   document.getElementById('occasionalExpenseRemarks').value = expense.description || '';
   document.getElementById('btnSaveOccasionalExpense').innerHTML = '<i class="bi bi-check-lg me-1"></i>Update Expense';
@@ -1301,7 +1430,7 @@ function restoreExpenseDraft(draft) {
           row = document.createElement('div');
           row.className = 'expense-category-row onspot-row d-flex align-items-center gap-3 py-2';
           row.innerHTML = '<input type="text" class="form-control onspot-name flex-grow-1" data-type="' + item.type + '" placeholder="On-spot category">' +
-            '<div class="input-group expense-amount-input"><span class="input-group-text fw-semibold">&#8377;</span><input type="number" class="form-control cat-amount" data-category="" data-type="' + item.type + '" data-onspot="true" min="0" step="0.01" placeholder="0" oninput="updateTotal()"></div>';
+            '<div class="input-group expense-amount-input"><span class="input-group-text fw-semibold">&#8377;</span><input type="number" class="form-control cat-amount" data-category="" data-type="' + item.type + '" data-onspot="true" min="0" step="0.01" placeholder="0" value="' + escapeHtml(item.amount) + '"></div>';
           content.insertBefore(row, actions);
         }
       }
@@ -1554,7 +1683,7 @@ function buildCategoryInputs(existingMap, isReadOnly, editableCategories = null,
       '<input type="text" class="form-control onspot-name flex-grow-1" data-type="' + type.id + '" value="' + escapeHtml(entry.category) + '" placeholder="On-spot category"' + (readonlyAttrFor(entry.category).includes('readonly') ? ' readonly disabled' : '') + '>' + pendingSlotHtml(type.id, entry.category) + '<span class="expense-row-status"></span>' +
       '<div class="input-group expense-amount-input"><span class="input-group-text fw-semibold">&#8377;</span><input type="number" class="form-control cat-amount" data-id="' + entry.id + '" data-category="' + escapeHtml(entry.category) + '" data-type="' + type.id + '" data-onspot="true" min="0" step="0.01" value="' + entry.amount + '" oninput="updateTotal()"' + readonlyAttrFor(entry.category) + '></div>' +
       (readonlyAttrFor(entry.category).includes('readonly') ? '' : '<button type="button" class="btn btn-sm btn-outline-danger onspot-delete" title="Delete on-spot expense" onclick="deleteOnSpotExpense(\'' + entry.id + '\')"><i class="bi bi-trash"></i></button>') + '</div>').join('');
-    const salaryRows = salaryEntries.map(entry => '<div class="expense-category-row salary-expense-row d-flex align-items-center gap-3 py-2">' +
+    const salaryRows = salaryEntries.map(entry => '<div class="expense-category-row salary-expense-row d-flex align-items-center gap-3 py-2" data-payment-id="' + escapeHtml(entry.paymentId || '') + '">' +
       '<span class="fw-medium flex-grow-1"><i class="bi bi-cash-coin me-1 text-success"></i>' + escapeHtml(entry.category) + '<small class="d-block text-muted">Salary payment</small></span>' +
       '<div class="input-group expense-amount-input"><span class="input-group-text fw-semibold">&#8377;</span><input type="number" class="form-control cat-amount" data-category="' + escapeHtml(entry.category) + '" data-type="' + type.id + '" value="' + entry.amount + '" readonly disabled></div>' +
       (isReadOnly || !entry.paymentId ? '' : '<button type="button" class="btn btn-sm btn-outline-danger salary-expense-delete" title="Delete employee payment" onclick="deleteEmployeePayment(\'' + entry.paymentId + '\')"><i class="bi bi-trash"></i></button>') + '</div>').join('');
@@ -1605,7 +1734,7 @@ function addOnSpotRow(button) {
   const actions = card.querySelector('.onspot-action-row');
   const row = document.createElement('div');
   row.className = 'expense-category-row onspot-row d-flex align-items-center gap-3 py-2';
-  row.innerHTML = '<input type="text" class="form-control onspot-name flex-grow-1" data-type="' + typeId + '" placeholder="On-spot category"><span class="expense-row-status"></span>' +
+  row.innerHTML = '<input type="text" class="form-control onspot-name flex-grow-1" data-type="' + typeId + '" placeholder="On-spot category">' +
     '<div class="input-group expense-amount-input"><span class="input-group-text fw-semibold">&#8377;</span><input type="number" class="form-control cat-amount" data-category="" data-type="' + typeId + '" data-onspot="true" data-quantity-key="new-' + (++nextOnSpotQuantityKey) + '" min="0" step="0.01" placeholder="0" oninput="updateTotal()"></div>';
   content.insertBefore(row, actions);
   scheduleQuantityInputsRender();
@@ -1657,12 +1786,32 @@ async function deleteOnSpotExpense(id) {
   if (!id || !confirm('Delete this on-spot expense?')) return;
   try {
     await api('DELETE', '/expenses/' + encodeURIComponent(id));
-    showNotification('On-spot expense deleted.');
-    allExpenses = await api('GET', '/expenses');
-    renderOccasionalExpenses();
-    loadDateIntoForm(document.getElementById('expDate').value);
   } catch (err) {
     showNotification('Delete failed: ' + err.message, 'danger');
+    return;
+  }
+  document.querySelectorAll('#categoryInputs .onspot-row').forEach(row => {
+    const input = row.querySelector('.cat-amount');
+    if (input?.dataset.id !== id) return;
+    const rowKey = input.dataset.quantityRowKey || quantityRowKey(input, input.dataset.category);
+    for (const [key, link] of pendingUnpaidLinks) {
+      if (link.rowKey === rowKey) pendingUnpaidLinks.delete(key);
+    }
+    row.remove();
+  });
+  allExpenses = allExpenses.filter(expense => expense.id !== id);
+  allExpenseQuantities = allExpenseQuantities.filter(quantity => quantity.expenseId !== id);
+  onSpotEntriesForDate = onSpotEntriesForDate.filter(expense => expense.id !== id);
+  updateExpenseAmountTotals();
+  showNotification('On-spot expense deleted.');
+  try {
+    allExpenses = await api('GET', '/expenses');
+    const date = document.getElementById('expDate').value;
+    updateDateStatusColor(date);
+    renderExpenseDatePicker();
+    refreshCategoryPendingBadges();
+  } catch (err) {
+    showNotification('Expense deleted, but expense data could not be refreshed: ' + err.message, 'warning');
   }
 }
 
@@ -1670,12 +1819,25 @@ async function deleteEmployeePayment(id) {
   if (!id || !confirm('Delete this employee payment and its expense?')) return;
   try {
     await api('DELETE', '/payments/' + encodeURIComponent(id));
-    showNotification('Employee payment deleted.');
-    allExpenses = await api('GET', '/expenses');
-    renderOccasionalExpenses();
-    loadDateIntoForm(document.getElementById('expDate').value);
   } catch (err) {
     showNotification('Delete failed: ' + err.message, 'danger');
+    return;
+  }
+  // Only remove the deleted payment: rebuilding the form discards live drafts and their dirty state.
+  document.querySelectorAll('#categoryInputs .salary-expense-row').forEach(row => {
+    if (row.dataset.paymentId === id) row.remove();
+  });
+  allExpenses = allExpenses.filter(expense => expense.paymentId !== id);
+  updateExpenseAmountTotals();
+  showNotification('Employee payment deleted.');
+  try {
+    allExpenses = await api('GET', '/expenses');
+    const date = document.getElementById('expDate').value;
+    updateDateStatusColor(date);
+    renderExpenseDatePicker();
+    refreshCategoryPendingBadges();
+  } catch (err) {
+    showNotification('Payment deleted, but expense data could not be refreshed: ' + err.message, 'warning');
   }
 }
 
@@ -1914,7 +2076,7 @@ function flushQuantityInputsRender() {
   renderQuantityInputs();
 }
 
-function updateTotal() {
+function updateExpenseAmountTotals() {
   const typeTotals = {};
   document.querySelectorAll('.cat-amount').forEach(inp => {
     const amount = parseFloat(inp.value) || 0;
@@ -1926,6 +2088,10 @@ function updateTotal() {
     sum + (workflowByTypeId.get(typeId) === 'Daily Cash' ? amount : 0), 0);
   const dailyCashTotalEl = document.getElementById('dailyCashSectionTotal');
   if (dailyCashTotalEl) dailyCashTotalEl.textContent = formatCurrency(dailyCashTotal);
+}
+
+function updateTotal() {
+  updateExpenseAmountTotals();
   if (document.activeElement?.matches?.('.cat-amount, .onspot-name')) scheduleQuantityInputsRender();
   else renderQuantityInputs();
 }
@@ -2175,6 +2341,33 @@ async function save(options = {}) {
 
 /* ---- Approval actions (super user only) ---- */
 
+async function refreshOccasionalApprovalViews() {
+  allExpenses = await api('GET', '/expenses');
+  renderOccasionalExpenses();
+  if (document.getElementById('reportModal')?.classList.contains('show')) await loadSelectedExpenseReport();
+}
+
+async function approveOccasionalExpense(id) {
+  if (!isSuperUser() || !(await confirmUnsavedChanges())) return;
+  try {
+    await api('POST', '/expenses/approve-expense/' + encodeURIComponent(id));
+    showNotification('Expense approved.');
+    await refreshOccasionalApprovalViews();
+  } catch (err) {
+    showNotification('Approve failed: ' + err.message, 'danger');
+  }
+}
+
+async function openOccasionalRejectModal(id) {
+  if (!isSuperUser() || !(await confirmUnsavedChanges())) return;
+  const expense = allExpenses.find(item => item.id === id) || reportExpenseRows?.find(item => item.id === id);
+  if (!expense) { showNotification('Expense not found. Refresh and try again.', 'warning'); return; }
+  pendingRejectExpenseId = id;
+  document.getElementById('rejectReason').value = '';
+  document.getElementById('rejectTargets').innerHTML = `<div class="border rounded p-2 mb-2"><strong>${escapeHtml(expense.category)}</strong> · ${escapeHtml(formatDate(expense.date))} · ${formatCurrency(expense.amount)}</div>`;
+  bootstrap.Modal.getOrCreateInstance(document.getElementById('rejectModal')).show();
+}
+
 async function approveDate(date, mode = 'Daily') {
   try {
     const result = await api('POST', '/expenses/approve/' + date, { mode });
@@ -2191,6 +2384,7 @@ async function approveDate(date, mode = 'Daily') {
 }
 
 function openRejectModal(date, mode = 'Daily') {
+  pendingRejectExpenseId = null;
   pendingRejectDate = date;
   pendingRejectMode = mode;
   document.getElementById('rejectReason').value = '';
@@ -2239,6 +2433,22 @@ function openRejectModal(date, mode = 'Daily') {
 async function confirmReject() {
   const reason = document.getElementById('rejectReason').value.trim();
   if (!reason) { showNotification('Please enter a rejection reason.', 'warning'); return; }
+  if (pendingRejectExpenseId !== null) {
+    const button = document.getElementById('btnConfirmReject');
+    button.disabled = true;
+    try {
+      await api('POST', '/expenses/reject-expense/' + encodeURIComponent(pendingRejectExpenseId), { reason });
+      bootstrap.Modal.getInstance(document.getElementById('rejectModal')).hide();
+      pendingRejectExpenseId = null;
+      showNotification('Expense rejected.');
+      await refreshOccasionalApprovalViews();
+    } catch (err) {
+      showNotification('Reject failed: ' + err.message, 'danger');
+    } finally {
+      button.disabled = false;
+    }
+    return;
+  }
   const expenseIds = [...document.querySelectorAll('.reject-expense-check:checked')].map(check => check.value);
   const missingTypeIds = [...document.querySelectorAll('.reject-missing-type-check:checked')].map(check => check.value);
   if (!expenseIds.length && !missingTypeIds.length) { showNotification('Select at least one category or category type.', 'warning'); return; }
@@ -2283,7 +2493,7 @@ function buildCatFilterChips() {
 
   const groups = types.map(type => {
     const categories = allCategories
-      .filter(category => category.status === 'Active' && categoryTypeId(category) === type.id &&
+      .filter(category => category.status === 'Active' && category.typeId === type.id &&
         (!selectedTypeIds.length || selectedTypeIds.includes(type.id)))
       .sort((first, second) => first.sortOrder - second.sortOrder);
     if (!categories.length) return '';
@@ -2547,9 +2757,7 @@ function renderOccasionalSummary(entries) {
   let lastDate = null;
   tbody.innerHTML = sorted.length ? sorted.map(expense => {
     const header = expense.date === lastDate ? '' : `<tr class="table-light fw-semibold">
-      <td colspan="4">${formatDate(expense.date)}</td>
-      <td class="text-end">${isSuperUser() || canAccess('expenses', 'approve') ?
-        `<button class="btn btn-sm btn-success btn-action me-1" onclick="approveDate('${expense.date}', 'Occasional')" title="Approve occasional"><i class="bi bi-check-lg"></i></button><button class="btn btn-sm btn-danger btn-action" onclick="openRejectModal('${expense.date}', 'Occasional')" title="Reject occasional"><i class="bi bi-x-lg"></i></button>` : ''}</td>
+      <td colspan="5">${formatDate(expense.date)}</td>
       <td class="text-end">${formatCurrency(totalByDate.get(expense.date))}</td></tr>`;
     lastDate = expense.date;
     return header + `<tr>
@@ -2559,17 +2767,15 @@ function renderOccasionalSummary(entries) {
       <td data-label="Remarks" class="text-muted">${escapeHtml(expense.description || '—')}
         ${expense.submittedBy ? `<div style="font-size:.75rem">created by ${escapeHtml(expense.submittedBy)}</div>` : ''}
         ${expense.updatedBy ? `<div style="font-size:.75rem">last updated by ${escapeHtml(expense.updatedBy)}${expense.updatedAt ? ` · ${formatDate(expense.updatedAt)}` : ''}</div>` : ''}</td>
-      <td data-label="Status">${approvalStatusBadge(expense.approvalStatus)}${pendingOccasionalPaymentBadge(expense)}${expense.approvedBy ? `<div class="text-muted" style="font-size:.75rem">approved by ${escapeHtml(expense.approvedBy)}${expense.approvedAt ? ` · ${formatDate(expense.approvedAt)}` : ''}</div>` : ''}</td>
+      <td data-label="Status">${approvalStatusBadge(expense.approvalStatus)}${pendingOccasionalPaymentBadge(expense)}<div class="mt-1">${occasionalApprovalButtons(expense)}</div>${expense.approvedBy ? `<div class="text-muted" style="font-size:.75rem">approved by ${escapeHtml(expense.approvedBy)}${expense.approvedAt ? ` · ${formatDate(expense.approvedAt)}` : ''}</div>` : ''}</td>
       <td data-label="Amount" class="text-end fw-semibold text-nowrap">${formatCurrency(expense.amount)}</td>
     </tr>`;
   }).join('') : emptyRow(6, 'No occasional / online expenses in this range.');
 
-  tfoot.innerHTML = sorted.length
-    ? `<tr style="background:#f0f9ff;border-top:2px solid #bae6fd;">
+  tfoot.innerHTML = sorted.length ? `<tr style="background:#f0f9ff;border-top:2px solid #bae6fd;">
         <td colspan="5" class="fw-bold text-end text-primary">Occasional Total</td>
         <td class="fw-bold text-end text-primary">${formatCurrency(total)}</td>
-      </tr>`
-    : '';
+      </tr>` : '';
 }
 
 function approvalStatusBadge(status) {

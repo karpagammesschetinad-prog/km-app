@@ -543,7 +543,7 @@ test('profit and margin summarise the whole range', async () => {
   assert.equal(totals.margin, 90);
 });
 
-test('analytics flags self approval, outliers and on-spot usage', async () => {
+test('analytics does not flag same-user approval and still reports outliers and on-spot usage', async () => {
   sheets.setRows(SHEETS.SALES_ENTRIES, [entryRow({ amount: 5000 })]);
   sheets.setRows(SHEETS.EXPENSES, [
     expenseRow({ id: 'a', category: 'Oil', amount: 100 }),
@@ -556,7 +556,7 @@ test('analytics flags self approval, outliers and on-spot usage', async () => {
 
   const analytics = (await server.request('GET', url('2026-02-02', '2026-02-02'))).body.data.analytics;
 
-  assert.deepEqual(analytics.selfApproved.map(item => item.id), ['f']);
+  assert.deepEqual(analytics.selfApproved, []);
   assert.deepEqual(analytics.outliers.map(item => item.id), ['d']);
   assert.equal(analytics.onSpot.count, 1);
   assert.equal(analytics.onSpot.total, 300);

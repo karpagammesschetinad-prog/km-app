@@ -388,12 +388,7 @@ function buildAnalytics({ from, to, days, expenseRows, entryRows, typeRows }) {
     const reportDate = mode === 'Daily Non Cash' ? shiftDate(row[C.DATE], -1) : row[C.DATE];
     return reportDate >= from && reportDate <= to;
   });
-  const selfApproved = inRange
-    .filter(row => row[C.APPROVAL_STATUS] === 'Approved' && row[C.APPROVED_BY] && row[C.APPROVED_BY] === row[C.SUBMITTED_BY])
-    .map(row => ({
-      id: row[C.ID], date: row[C.DATE], category: row[C.CATEGORY],
-      amount: amountOf(row, C.AMOUNT), user: row[C.SUBMITTED_BY]
-    }));
+  const selfApproved = [];
 
   const byCategory = new Map();
   inRange.forEach(row => {

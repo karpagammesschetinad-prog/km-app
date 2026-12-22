@@ -812,13 +812,31 @@ test('daily and occasional approval actions only update their own expense mode',
   assert.equal(sheets.getRows(SHEETS.EXPENSES)[1][8], 'Approved');
 });
 
-test('a super user cannot approve their own submission', async () => {
+test('a super user can approve their own submission', async () => {
   sheets.setRows(SHEETS.EXPENSES, [expenseRow({ submittedBy: SUPERUSER.username })]);
   server.loginAs(SUPERUSER);
 
   const res = await server.request('POST', '/api/expenses/approve/2026-01-05');
-  assert.equal(res.body.data.updated, 0);
-  assert.equal(sheets.getRows(SHEETS.EXPENSES)[0][8], 'Pending');
+  assert.equal(res.status, 200);
+  assert.equal(res.body.data.updated, 1);
+  assert.equal(sheets.getRows(SHEETS.EXPENSES)[0][8], 'Approved');
+  assert.equal(sheets.getRows(SHEETS.EXPENSES)[0][9], SUPERUSER.username);
+});
+
+test('occasional expenses can be approved or rejected individually', async () => {
+  sheets.setRows(SHEETS.EXPENSES, [expenseRow({
+    id: 'occasional', category: 'Repair', typeId: 'type-occasional', mode: 'Occasional', approvalStatus: 'Pending'
+  })]);
+  server.loginAs(SUPERUSER);
+
+  const approved = await server.request('POST', '/api/expenses/approve-expense/occasional');
+  assert.equal(approved.status, 200);
+  assert.equal(sheets.getRows(SHEETS.EXPENSES)[0][8], 'Approved');
+
+  const rejected = await server.request('POST', '/api/expenses/reject-expense/occasional', { reason: 'incorrect amount' });
+  assert.equal(rejected.status, 200);
+  assert.equal(sheets.getRows(SHEETS.EXPENSES)[0][8], 'Rejected');
+  assert.equal(sheets.getRows(SHEETS.EXPENSES)[0][11], 'incorrect amount');
 });
 
 test('unpaid receipt CRUD writes the header row and line items', async () => {

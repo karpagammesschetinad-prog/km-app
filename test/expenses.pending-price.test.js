@@ -65,6 +65,10 @@ test('entering an older occasional payment preserves its original date and quant
   elements.occasionalExpenseAmount = { value: '150' };
   elements.occasionalExpenseRemarks = { value: '' };
   elements.btnSaveOccasionalExpense = {};
+  elements.occasionalModalQuantities = { querySelectorAll: () => [{
+    value: '2', dataset: { quantityCategoryId: 'parts', name: 'Parts', unit: 'Count' },
+    closest: () => null
+  }] };
   context.bootstrap = { Modal: { getInstance: () => ({ hide() {} }) } };
   context.showNotification = () => {};
   context.renderOccasionalExpenses = () => {};
@@ -75,7 +79,8 @@ test('entering an older occasional payment preserves its original date and quant
   assert.equal(requests[0].method, 'PUT');
   assert.equal(requests[0].payload.date, '2026-01-01');
   assert.equal(requests[0].payload.amount, 150);
-  assert.equal('quantities' in requests[0].payload, false);
+  assert.equal(requests[0].payload.quantities.length, 1);
+  assert.equal(requests[0].payload.quantities[0].quantityCategoryId, 'parts');
 });
 
 test('occasional quantity fields do not block loading daily expenses on November 2, 2026', () => {
@@ -111,6 +116,8 @@ test('occasional quantity fields do not block loading daily expenses on November
       assert.equal(elements.expRemarks.readOnly, false);
       const occasionalHtml = elements.occasionalExpenseBody.innerHTML;
       assert.match(occasionalHtml, /class="occasional-expense-row" data-occasional-expense-id="repair"/);
+      assert.match(occasionalHtml, /data-occasional-approval="approve" data-expense-id="repair"/);
+      assert.match(occasionalHtml, /data-occasional-approval="reject" data-expense-id="repair"/);
       assert.match(occasionalHtml, new RegExp(`aria-label="Price per unit"[^>]*value="${savedPrice || 50}"`));
       assert.match(occasionalHtml, /quantity-field-name[^]*<span>Item<\/span>[^]*Parts/);
       assert.match(occasionalHtml, /quantity-field-amount[^]*<span>Quantity<\/span>[^]*occasional-tab-quantity/);
@@ -1004,8 +1011,9 @@ test('selected occasional approval data renders its separate approval actions', 
   context.renderReportChart = () => {};
   await context.loadSelectedExpenseReport();
   assert.equal(elements.expenseReportResults.hidden, false);
-  assert.match(elements.occasionalReportBody.innerHTML, /approveDate\('2026-02-05', 'Occasional'\)/);
-  assert.match(elements.occasionalReportBody.innerHTML, /openRejectModal\('2026-02-05', 'Occasional'\)/);
+  assert.match(elements.occasionalReportBody.innerHTML, /data-occasional-approval="approve" data-expense-id="pending"/);
+  assert.match(elements.occasionalReportBody.innerHTML, /data-occasional-approval="reject" data-expense-id="pending"/);
+  assert.doesNotMatch(elements.occasionalReportBody.innerHTML, /approveDate\('2026-02-05', 'Occasional'\)/);
 });
 
 test('approval report warns when no mode is selected instead of requesting an empty report', async () => {

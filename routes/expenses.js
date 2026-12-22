@@ -799,6 +799,57 @@ router.put('/occasional/:id', requireAuth, async (req, res) => {
   }
 });
 
+// POST approve one expense (super user only)
+router.post('/approve-expense/:id', requireSuperUser, async (req, res) => {
+  try {
+    const found = await findRowById(SHEET, req.params.id);
+    if (!found) return res.status(404).json({ success: false, message: 'Expense not found.' });
+    const expense = rowToObj(found.row);
+    if (!isOccasionalMode(expense.mode)) {
+      return res.status(400).json({ success: false, message: 'Only occasional expenses can be approved individually.' });
+    }
+    if (expense.approvalStatus !== 'Pending') {
+      return res.status(409).json({ success: false, message: 'Only pending expenses can be approved.' });
+    }
+    if (isPendingOccasionalPayment(expense)) {
+      return res.status(409).json({ success: false, message: 'Payment-pending expenses cannot be approved.' });
+    }
+    const user = req.session.user;
+    expense.approvalStatus = 'Approved';
+    expense.approvedBy = user.username;
+    expense.approvedAt = new Date().toISOString();
+    expense.rejectionReason = '';
+    await updateRow(SHEET, found.index, objToRow(expense));
+    res.json({ success: true, data: expense });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// POST reject one expense (super user only)
+router.post('/reject-expense/:id', requireSuperUser, async (req, res) => {
+  try {
+    const found = await findRowById(SHEET, req.params.id);
+    if (!found) return res.status(404).json({ success: false, message: 'Expense not found.' });
+    const expense = rowToObj(found.row);
+    if (!isOccasionalMode(expense.mode)) {
+      return res.status(400).json({ success: false, message: 'Only occasional expenses can be rejected individually.' });
+    }
+    if (!['Pending', 'Approved', 'AutoApproved'].includes(expense.approvalStatus)) {
+      return res.status(409).json({ success: false, message: 'This expense cannot be rejected.' });
+    }
+    const user = req.session.user;
+    expense.approvalStatus = 'Rejected';
+    expense.approvedBy = user.username;
+    expense.approvedAt = new Date().toISOString();
+    expense.rejectionReason = String(req.body?.reason || '').trim();
+    await updateRow(SHEET, found.index, objToRow(expense));
+    res.json({ success: true, data: expense });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
 // POST approve a date (super user only)
 router.post('/approve/:date', requireSuperUser, async (req, res) => {
   try {
@@ -810,7 +861,7 @@ router.post('/approve/:date', requireSuperUser, async (req, res) => {
     for (let i = 0; i < rows.length; i++) {
       const obj = rowToObj(rows[i]);
       if (obj.date === date && (mode === 'Occasional' ? isOccasionalMode(obj.mode) : !isOccasionalMode(obj.mode)) &&
-        obj.approvalStatus === 'Pending' && obj.submittedBy !== user.username && !isPendingOccasionalPayment(obj)) {
+        obj.approvalStatus === 'Pending' && !isPendingOccasionalPayment(obj)) {
         obj.approvalStatus = 'Approved';
         obj.approvedBy     = user.username;
         obj.approvedAt     = new Date().toISOString();

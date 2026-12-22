@@ -60,6 +60,32 @@ test('employee payments added from Expenses are tagged as Day Sale Cash', async 
   assert.equal(requests[0].body.addAsExpense, true);
 });
 
+test('deleting an employee payment or on-spot expense keeps unsaved daily entries', async () => {
+  const { context, elements } = page();
+  elements.expDate = { value: '2026-02-02' };
+  const calls = [];
+  vm.runInContext(`
+    captureExpenseDraft = () => ({ remarks: 'note', rows: [{ id: 'spot-1', amount: '5' }, { id: '', amount: '120' }] });
+    loadDateIntoForm = () => { testCalls.push('reload'); };
+    renderOccasionalExpenses = () => {};
+    restoreExpenseDraft = draft => { testCalls.push(['restore', draft.rows.map(row => row.amount)]); };
+  `, Object.assign(context, { testCalls: calls }));
+  context.confirm = () => true;
+  context.api = async () => [];
+  context.showNotification = () => {};
+  context.updateExpenseAmountTotals = () => {};
+  context.updateDateStatusColor = () => {};
+  context.renderExpenseDatePicker = () => {};
+  context.refreshCategoryPendingBadges = () => {};
+
+  await context.deleteEmployeePayment('pay-1');
+  assert.deepEqual(calls, [], 'employee deletion leaves the live form untouched');
+
+  calls.length = 0;
+  await context.deleteOnSpotExpense('spot-1');
+  assert.deepEqual(calls, [], 'on-spot deletion leaves the rest of the live form untouched');
+});
+
 test('picker lists all quantity names and units with current selection', () => {
   const { context, elements } = page();
   const groups = [

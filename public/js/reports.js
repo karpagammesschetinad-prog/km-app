@@ -357,7 +357,7 @@ function miniTable(headers, rows) {
 }
 
 function renderAnalytics(analytics) {
-  const total = analytics.selfApproved.length + analytics.outliers.length +
+  const total = analytics.outliers.length +
     analytics.lateSalesEdits.length + analytics.dayIssues.length + analytics.ratio.flagged.length;
   document.getElementById('analyticsCount').textContent = `${total} flag${total === 1 ? '' : 's'}`;
 
@@ -373,13 +373,6 @@ function renderAnalytics(analytics) {
         <td data-label="Cost">${formatCurrency(item.totalCost)}</td>
         <td data-label="Ratio">${(item.ratio * 100).toFixed(1)}%</td>
         <td data-label="Issue" class="text-danger">${escapeHtml(item.direction)}</td></tr>`))) +
-
-    analyticsSection('Self-approved expenses', 'bi-person-check', analytics.selfApproved.length,
-      miniTable(['Date', 'Category', 'Amount', 'User'], analytics.selfApproved.map(item => `<tr>
-        <td data-label="Date">${formatDate(item.date)}</td>
-        <td data-label="Category">${escapeHtml(item.category)}</td>
-        <td data-label="Amount">${formatCurrency(item.amount)}</td>
-        <td data-label="User">${escapeHtml(item.user)}</td></tr>`))) +
 
     analyticsSection('Unusually large amounts', 'bi-exclamation-triangle', analytics.outliers.length,
       miniTable(['Date', 'Category', 'Amount', 'Category Avg', 'Times', 'By'], analytics.outliers.map(item => `<tr>
