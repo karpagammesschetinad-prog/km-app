@@ -9,4 +9,12 @@ function getSpreadsheetId() {
   return process.env[environmentKey] || (environment === 'development' ? process.env.SPREADSHEET_ID : '');
 }
 
-module.exports = { environment, getSpreadsheetId };
+function getDataStore() {
+  const configured = String(process.env.DATA_STORE || '').trim().toLowerCase();
+  if (configured === 'mongodb' || configured === 'mongo') return 'mongodb';
+  if (configured === 'google-sheets' || configured === 'sheets') return 'google-sheets';
+  // Production uses MongoDB unless an explicit Google Sheets rollback is configured.
+  return environment === 'production' ? 'mongodb' : 'google-sheets';
+}
+
+module.exports = { environment, getSpreadsheetId, getDataStore };

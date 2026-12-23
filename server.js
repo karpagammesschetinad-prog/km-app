@@ -6,7 +6,7 @@ const path = require('path');
 const { initializeSheets } = require('./services/googleSheets');
 const { SHEETS, getAllRows, trackSheetUsage, getSheetUsage } = require('./services/googleSheets');
 const { requireSuperUser } = require('./middleware/authMiddleware');
-const { environment, getSpreadsheetId } = require('./config/environment');
+const { environment, getSpreadsheetId, getDataStore } = require('./config/environment');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -110,6 +110,18 @@ app.get('*', (req, res) => {
 async function startServer() {
   const server = app.listen(PORT, HOST, async () => {
     console.log(`\nBizTracker running at http://${HOST}:${PORT}\n`);
+
+    if (getDataStore() === 'mongodb') {
+      try {
+        console.log(`Connecting to MongoDB (${environment})...`);
+        await initializeSheets();
+        console.log('✔  MongoDB initialized successfully.\n');
+      } catch (err) {
+        console.error('✖  MongoDB init failed:', err.message);
+        console.error('   API calls will return errors until MongoDB credentials are fixed.\n');
+      }
+      return;
+    }
 
     if (!getSpreadsheetId() || !process.env.GOOGLE_SERVICE_ACCOUNT_KEY) {
       console.warn(`⚠  WARNING: Spreadsheet configuration for ${environment} or GOOGLE_SERVICE_ACCOUNT_KEY is not set`);

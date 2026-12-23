@@ -1,6 +1,6 @@
 # BizTracker — Expense & Salary Manager
 
-A full-stack web app for **expense tracking** and **employee salary management** with **Google Sheets** as the data store.
+A full-stack web app for **expense tracking** and **employee salary management**. Development uses Google Sheets; production defaults to MongoDB.
 
 ## Features
 

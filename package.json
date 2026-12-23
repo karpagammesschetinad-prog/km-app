@@ -6,6 +6,7 @@
   "scripts": {
     "start": "node -e \"process.env.NODE_ENV='production'; require('dotenv').config({ path: '.env.production' }); require('./server');\"",
     "test": "node --test \"test/**/*.test.js\"",
+    "test:mongo": "node --test test/mongo-store.test.js",
     "test:coverage": "node --test --experimental-test-coverage --test-coverage-exclude=\"test/**\" \"test/**/*.test.js\"",
     "dev": "nodemon server.js",
     "start:dev": "node server.js",
@@ -14,7 +15,10 @@
     "migrate:prod:safe": "node scripts/safe-sheet-migrate.js production",
     "copy:prod-to-dev": "node scripts/copy-sheet-data.js --from=prod --to=dev",
     "copy:dev-to-prod": "node scripts/copy-sheet-data.js --from=dev --to=prod",
-    "backup:now": "node scripts/copy-sheet-data.js --from=prod --to=dev --yes"
+    "backup:now": "node scripts/copy-sheet-data.js --from=prod --to=dev --yes",
+    "migrate:sheets-to-mongo": "node scripts/migrate-google-to-mongo.js --yes",
+    "mongo:schema:check": "node scripts/migrate-mongo-schema.js",
+    "mongo:schema:migrate": "node scripts/migrate-mongo-schema.js --yes"
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",
@@ -23,6 +27,7 @@
     "express": "^4.18.2",
     "express-session": "^1.19.0",
     "googleapis": "^140.0.0",
+    "mongodb": "^6.22.0",
     "uuid": "^9.0.1"
   },
   "devDependencies": {
